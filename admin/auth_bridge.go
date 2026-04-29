@@ -80,6 +80,10 @@ func appLoginProcessor(dbConn *sql.DB) auth.Processor {
 			return models.UserModel{}, false, "wrong password or username"
 		}
 
+		if len(email) > maxAdminEmailLength || len(password) > maxAdminPasswordLength {
+			return models.UserModel{}, false, "wrong password or username"
+		}
+
 		var (
 			fullName     string
 			role         string
