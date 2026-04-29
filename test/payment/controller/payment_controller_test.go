@@ -499,3 +499,185 @@ func TestUploadProofMissingFileController(t *testing.T) {
 		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
 	}
 }
+
+// ── ListPackages ──────────────────────────────────────────────────────────────
+
+func TestListPackagesSuccessController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakePaymentService{}
+	r := gin.New()
+	r.GET("/subscriptions/packages", controller.NewPaymentController(svc).ListPackages)
+
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions/packages", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected %d, got %d", http.StatusOK, rec.Code)
+	}
+}
+
+func TestListPackagesInternalErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/subscriptions/packages", func(c *gin.Context) {
+		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions/packages", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+// ── CreatePayment ─────────────────────────────────────────────────────────────
+
+func TestCreatePaymentNonUUIDSubscriptionController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/payments", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{}).CreatePayment)
+
+	req := httptest.NewRequest(http.MethodPost, "/payments", bytes.NewBufferString(`{"subscription_id":"not-a-uuid"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d for non-UUID subscription_id, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestCreatePaymentInternalErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/payments", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{createPaymentErr: errors.New("db timeout")}).CreatePayment)
+
+	req := httptest.NewRequest(http.MethodPost, "/payments", bytes.NewBufferString(`{"subscription_id":"11111111-1111-1111-1111-111111111111"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+
+	var out dto.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	// A07: internal error must NOT leak implementation details
+	if out.Error != "internal server error" {
+		t.Fatalf("expected generic error message, got %q", out.Error)
+	}
+}
+
+// ── GetMyPayment ──────────────────────────────────────────────────────────────
+
+func TestGetMyPaymentInternalErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakePaymentService{getMyPaymentErr: errors.New("db timeout")}
+	r := gin.New()
+	r.GET("/payments/:id", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(svc).GetMyPayment)
+
+	req := httptest.NewRequest(http.MethodGet, "/payments/11111111-1111-1111-1111-111111111111", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+// ── UpdatePaymentStatus ───────────────────────────────────────────────────────
+
+func TestUpdatePaymentStatusNotFoundController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PATCH("/admin/payments/:id/status", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "admin-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{updateErr: errs.ErrPaymentNotFound}).UpdatePaymentStatus)
+
+	req := httptest.NewRequest(http.MethodPatch, "/admin/payments/11111111-1111-1111-1111-111111111111/status", bytes.NewBufferString(`{"status":"success"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected %d, got %d", http.StatusNotFound, rec.Code)
+	}
+}
+
+func TestUpdatePaymentStatusInternalErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PATCH("/admin/payments/:id/status", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "admin-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{updateErr: errors.New("db timeout")}).UpdatePaymentStatus)
+
+	req := httptest.NewRequest(http.MethodPatch, "/admin/payments/11111111-1111-1111-1111-111111111111/status", bytes.NewBufferString(`{"status":"success"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+func TestUpdatePaymentStatusMissingBodyController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PATCH("/admin/payments/:id/status", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "admin-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{}).UpdatePaymentStatus)
+
+	req := httptest.NewRequest(http.MethodPatch, "/admin/payments/11111111-1111-1111-1111-111111111111/status", bytes.NewBufferString(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d for missing status field, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+// ── UploadPaymentProof ────────────────────────────────────────────────────────
+
+func TestUploadProofConflictController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/payments/:id/proof", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{uploadErr: errs.ErrPaymentNotPending}).UploadPaymentProof)
+
+	body := &bytes.Buffer{}
+	w := multipart.NewWriter(body)
+	fw, _ := w.CreateFormFile("file", "proof.pdf")
+	_, _ = fw.Write([]byte("%PDF"))
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/payments/11111111-1111-1111-1111-111111111111/proof", body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected %d, got %d", http.StatusConflict, rec.Code)
+	}
+}

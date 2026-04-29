@@ -19,6 +19,7 @@ import (
 
 type fakePaymentRepo struct {
 	activeSubscriptions []model.Subscription
+	activeSubsErr       error // for ListActiveSubscriptions error path
 	activeSubByID       model.Subscription
 	activeSubByIDErr    error
 
@@ -26,13 +27,14 @@ type fakePaymentRepo struct {
 	createPaymentOutput model.Payment
 	createPaymentErr    error
 
-	paymentByID         model.Payment
-	paymentByIDErr      error
-	paymentByUser       model.Payment
-	paymentByUserErr    error
-	userSubByPayment    model.UserSubscription
-	userSubByPaymentErr error
-	premiumCoverageEnd  *time.Time
+	paymentByID           model.Payment
+	paymentByIDErr        error
+	paymentByUser         model.Payment
+	paymentByUserErr      error
+	userSubByPayment      model.UserSubscription
+	userSubByPaymentErr   error
+	premiumCoverageEnd    *time.Time
+	premiumCoverageEndErr error // for FindPremiumCoverageEndAt error path
 
 	listAdminParams repository.PaymentListParams
 	listAdminItems  []repository.AdminPaymentItem
@@ -59,6 +61,9 @@ type fakePaymentRepo struct {
 }
 
 func (f *fakePaymentRepo) ListActiveSubscriptions(ctx context.Context) ([]model.Subscription, error) {
+	if f.activeSubsErr != nil {
+		return nil, f.activeSubsErr
+	}
 	return f.activeSubscriptions, nil
 }
 
@@ -129,6 +134,9 @@ func (f *fakePaymentRepo) FindUserSubscriptionByPaymentID(ctx context.Context, p
 }
 
 func (f *fakePaymentRepo) FindPremiumCoverageEndAt(ctx context.Context, userID string, reference time.Time) (*time.Time, error) {
+	if f.premiumCoverageEndErr != nil {
+		return nil, f.premiumCoverageEndErr
+	}
 	return f.premiumCoverageEnd, nil
 }
 
@@ -210,9 +218,13 @@ func (f *fakePaymentRepo) MarkPaymentFailed(ctx context.Context, params reposito
 
 type fakeDocumentStorage struct {
 	stored service.StoredObject
+	err    error
 }
 
 func (f *fakeDocumentStorage) Upload(ctx context.Context, input service.UploadInput) (service.StoredObject, error) {
+	if f.err != nil {
+		return service.StoredObject{}, f.err
+	}
 	return f.stored, nil
 }
 
@@ -733,4 +745,397 @@ func TestMain(m *testing.M) {
 	os.Setenv("DOCUMENT_STORAGE_PROVIDER", "local")
 	os.Setenv("DOCUMENT_STORAGE_DIR", os.TempDir())
 	os.Exit(m.Run())
+}
+
+// ── ListPackages ──────────────────────────────────────────────────────────────
+
+func TestListPackagesReturnsRepoError(t *testing.T) {
+	repo := &fakePaymentRepo{activeSubsErr: errs.ErrExternalService}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.ListPackages(context.Background())
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestListPackagesReturnsEmptySlice(t *testing.T) {
+	repo := &fakePaymentRepo{activeSubscriptions: []model.Subscription{}}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.ListPackages(context.Background())
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("expected empty slice, got %d items", len(out))
+	}
+}
+
+// ── CreatePayment ─────────────────────────────────────────────────────────────
+
+func TestCreatePaymentSubscriptionNotFound(t *testing.T) {
+	repo := &fakePaymentRepo{activeSubByIDErr: errs.ErrSubscriptionNotFound}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-999")
+	if err != errs.ErrSubscriptionNotFound {
+		t.Fatalf("expected %v, got %v", errs.ErrSubscriptionNotFound, err)
+	}
+}
+
+func TestCreatePaymentRepoCreateError(t *testing.T) {
+	repo := &fakePaymentRepo{
+		activeSubByID:    model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
+		createPaymentErr: errs.ErrExternalService,
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestCreatePaymentSetsValidQrisURLFromEnv(t *testing.T) {
+	t.Setenv("PAYMENT_QRIS_IMAGE_URL", "https://cdn.example.com/qris.png")
+	repo := &fakePaymentRepo{
+		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.Payment.QrisImageURL != "https://cdn.example.com/qris.png" {
+		t.Fatalf("expected qris URL from env, got %s", out.Payment.QrisImageURL)
+	}
+}
+
+func TestCreatePaymentSanitizesInvalidQrisScheme(t *testing.T) {
+	// URIs must never be stored as the QRIS URL
+	t.Setenv("PAYMENT_QRIS_IMAGE_URL", "javascript:alert(document.cookie)")
+	repo := &fakePaymentRepo{
+		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.Payment.QrisImageURL != "-" {
+		t.Fatalf("expected dangerous scheme to be sanitized to '-', got %s", out.Payment.QrisImageURL)
+	}
+}
+
+func TestCreatePaymentSanitizesDataURIQris(t *testing.T) {
+	t.Setenv("PAYMENT_QRIS_IMAGE_URL", "data:text/html,<script>alert(1)</script>")
+	repo := &fakePaymentRepo{
+		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.Payment.QrisImageURL != "-" {
+		t.Fatalf("expected data: URI sanitized to '-', got %s", out.Payment.QrisImageURL)
+	}
+}
+
+func TestCreatePaymentRejectsEmptySubscriptionID(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "")
+	if err != errs.ErrInvalidInput {
+		t.Fatalf("expected %v, got %v", errs.ErrInvalidInput, err)
+	}
+}
+
+// ── GetMyPayment ──────────────────────────────────────────────────────────────
+
+func TestGetMyPaymentPendingStatusHasNoPremiumDates(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusPending,
+		},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.PremiumActiveAt != nil {
+		t.Fatalf("expected nil PremiumActiveAt for pending payment, got %v", out.PremiumActiveAt)
+	}
+	if out.PremiumExpiredAt != nil {
+		t.Fatalf("expected nil PremiumExpiredAt for pending payment, got %v", out.PremiumExpiredAt)
+	}
+}
+
+func TestGetMyPaymentNotFound(t *testing.T) {
+	repo := &fakePaymentRepo{paymentByUserErr: errs.ErrPaymentNotFound}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-missing")
+	if err != errs.ErrPaymentNotFound {
+		t.Fatalf("expected %v, got %v", errs.ErrPaymentNotFound, err)
+	}
+}
+
+func TestGetMyPaymentSuccessWithUserSubscription(t *testing.T) {
+	start := time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 3, 0)
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusSuccess,
+		},
+		userSubByPayment: model.UserSubscription{
+			UserSubscriptionID: "us-1",
+			UserID:             USER_SUB_ID,
+			StartDate:          start,
+			EndDate:            end,
+		},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.PremiumActiveAt == nil || !out.PremiumActiveAt.Equal(start) {
+		t.Fatalf("expected premium active at %v, got %v", start, out.PremiumActiveAt)
+	}
+	if out.PremiumExpiredAt == nil || !out.PremiumExpiredAt.Equal(end) {
+		t.Fatalf("expected premium expired at %v, got %v", end, out.PremiumExpiredAt)
+	}
+}
+
+// ── UpdatePaymentStatus ───────────────────────────────────────────────────────
+
+func TestUpdatePaymentStatusPaymentNotFoundForSuccess(t *testing.T) {
+	repo := &fakePaymentRepo{paymentByIDErr: errs.ErrPaymentNotFound}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-missing", "success", nil, nil, nil)
+	if err != errs.ErrPaymentNotFound {
+		t.Fatalf("expected %v, got %v", errs.ErrPaymentNotFound, err)
+	}
+}
+
+func TestUpdatePaymentStatusMarkSuccessRepoError(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByID: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusPending,
+		},
+		markSuccessErr: errs.ErrExternalService,
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestUpdatePaymentStatusInvalidStartDateFormat(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	badDate := "not-a-date"
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", &badDate, nil, nil)
+	if err != errs.ErrInvalidInput {
+		t.Fatalf("expected %v for bad date format, got %v", errs.ErrInvalidInput, err)
+	}
+}
+
+func TestUpdatePaymentStatusSuccessWithNoCoverage(t *testing.T) {
+	before := time.Now().UTC()
+	repo := &fakePaymentRepo{
+		paymentByID: model.Payment{
+			PaymentID:              "pay-1",
+			UserID:                 USER_SUB_ID,
+			SubscriptionID:         "sub-1",
+			DurationMonthsSnapshot: 1,
+			Status:                 model.PaymentStatusPending,
+		},
+		premiumCoverageEnd: nil,
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if repo.markSuccessParams.StartDate.Before(before) {
+		t.Fatalf("expected start date >= now, got %s", repo.markSuccessParams.StartDate)
+	}
+}
+
+func TestUpdatePaymentStatusPendingIsInvalidUpdate(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "pending", nil, nil, nil)
+	if err != errs.ErrInvalidPaymentStatus {
+		t.Fatalf("expected %v when updating to 'pending', got %v", errs.ErrInvalidPaymentStatus, err)
+	}
+}
+
+func TestUpdatePaymentStatusMarkFailedRepoError(t *testing.T) {
+	repo := &fakePaymentRepo{markFailedErr: errs.ErrExternalService}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "failed", nil, nil, nil)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v, got %v", errs.ErrExternalService, err)
+	}
+}
+
+// ── UploadProofForPayment ─────────────────────────────────────────────────────
+
+func TestUploadProofStorageFails(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{PaymentID: "pay-1", UserID: USER_SUB_ID, Status: model.PaymentStatusPending},
+	}
+	storage := &fakeDocumentStorage{err: errs.ErrExternalService}
+	svc := service.NewPaymentServiceWithDeps(repo, storage)
+
+	header := makeProofHeader(t)
+	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v when storage fails, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestUploadProofCreateDocumentFails(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{PaymentID: "pay-1", UserID: USER_SUB_ID, Status: model.PaymentStatusPending},
+		createDocErr:  errs.ErrExternalService,
+	}
+	storage := &fakeDocumentStorage{stored: service.StoredObject{StoragePath: "x", PublicURL: "http://x", MIMEType: "application/pdf", SizeBytes: 10}}
+	svc := service.NewPaymentServiceWithDeps(repo, storage)
+
+	header := makeProofHeader(t)
+	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v when CreateDocument fails, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestUploadProofPaymentNotFound(t *testing.T) {
+	repo := &fakePaymentRepo{paymentByUserErr: errs.ErrPaymentNotFound}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	header := makeProofHeader(t)
+	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-missing", header)
+	if err != errs.ErrPaymentNotFound {
+		t.Fatalf("expected %v, got %v", errs.ErrPaymentNotFound, err)
+	}
+}
+
+func TestUploadProofForPaymentNilFileHeader(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", nil)
+	if err != errs.ErrInvalidInput {
+		t.Fatalf("expected %v for nil header, got %v", errs.ErrInvalidInput, err)
+	}
+}
+
+// ── ListAdminPayments ─────────────────────────────────────────────────────────
+
+func TestListAdminPaymentsPage2CalculatesOffset(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.ListAdminPayments(context.Background(), "", "", 2, 10)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if repo.listAdminParams.Offset != 10 {
+		t.Fatalf("expected offset 10 for page 2 / size 10, got %d", repo.listAdminParams.Offset)
+	}
+	if repo.listAdminParams.Limit != 10 {
+		t.Fatalf("expected limit 10, got %d", repo.listAdminParams.Limit)
+	}
+}
+
+func TestListAdminPaymentsEmptyStatusPassesThrough(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 20)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if repo.listAdminParams.Status != model.PaymentStatus("") {
+		t.Fatalf("expected empty status, got %s", repo.listAdminParams.Status)
+	}
+}
+
+func TestListAdminPaymentsRepoError(t *testing.T) {
+	repo := &fakePaymentRepo{listAdminErr: errs.ErrExternalService}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 20)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v, got %v", errs.ErrExternalService, err)
+	}
+}
+
+// ── PaymentNotifier (DIP) ─────────────────────────────────────────────────────
+
+func TestPaymentServiceAcceptsCustomNotifier(t *testing.T) {
+	// Verify DIP: PaymentService works with any PaymentNotifier implementation.
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusPending,
+		},
+	}
+	notifierCalled := false
+	notifier := &recordingNotifier{onRun: func() { notifierCalled = true }}
+
+	svc := service.NewPaymentServiceWithNotifier(repo, &fakeDocumentStorage{stored: service.StoredObject{
+		StoragePath: "x",
+		PublicURL:   "http://x",
+		MIMEType:    "application/pdf",
+		SizeBytes:   10,
+	}}, notifier)
+
+	header := makeProofHeader(t)
+	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	if !notifierCalled {
+		t.Fatal("expected custom notifier to be called after proof upload")
+	}
+}
+
+type recordingNotifier struct {
+	onRun func()
+}
+
+func (r *recordingNotifier) RunOnce(ctx context.Context) error {
+	if r.onRun != nil {
+		r.onRun()
+	}
+	return nil
 }
