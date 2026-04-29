@@ -95,7 +95,8 @@ func main() {
 		port = "8080"
 	}
 
-	adminEngine, err := admin.Setup(handler, databaseURL, db)
+	paymentSvc := service.NewPaymentService(paymentRepo)
+	adminEngine, err := admin.Setup(handler, databaseURL, db, paymentSvc)
 	if err != nil {
 		log.Printf("admin panel disabled: %v", err)
 	} else {
