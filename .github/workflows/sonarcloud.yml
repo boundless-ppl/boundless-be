@@ -4,11 +4,7 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
+      - dev
 
 permissions:
   contents: read
@@ -32,8 +28,18 @@ jobs:
       - name: Run tests with coverage
         run: go test ./... -coverpkg=./... -coverprofile=coverage.out
 
+      - name: Enforce minimum coverage (80%)
+        run: |
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')"
+          echo "Total coverage: ${total}%"
+          awk -v c="$total" 'BEGIN { if (c+0 < 80) { printf("Coverage gate failed: %.2f%% < 80%%\n", c+0); exit 1 } }'
+
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@v6
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
