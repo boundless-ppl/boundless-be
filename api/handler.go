@@ -9,6 +9,8 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/newrelic/go-agent/v3/integrations/nrgin"
+	"github.com/newrelic/go-agent/v3/newrelic"
 	"golang.org/x/time/rate"
 )
 
@@ -19,6 +21,7 @@ type Dependencies struct {
 	PaymentRepo      repository.PaymentRepository
 	DreamTrackerRepo repository.DreamTrackerRepository
 	ScholarshipRepo  repository.ScholarshipRepository
+	NewRelicApp      *newrelic.Application
 }
 
 func NewHandler(dep Dependencies) *gin.Engine {
@@ -26,6 +29,9 @@ func NewHandler(dep Dependencies) *gin.Engine {
 	router.MaxMultipartMemory = 1 << 20
 	origins := normalizeAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
 	router.Use(gin.Recovery())
+	if dep.NewRelicApp != nil {
+		router.Use(nrgin.Middleware(dep.NewRelicApp))
+	}
 
 	// Global: 60 req/min per IP, burst 20.
 	globalLimiter := middleware.NewRateLimiter(rate.Limit(1), 20)
