@@ -150,6 +150,10 @@ build_and_push_image:
         fi
         if [ "$BUILD_STATUS" = "FAILURE" ] || [ "$BUILD_STATUS" = "INTERNAL_ERROR" ] || [ "$BUILD_STATUS" = "CANCELLED" ] || [ "$BUILD_STATUS" = "TIMEOUT" ] || [ "$BUILD_STATUS" = "EXPIRED" ]; then
           echo "Cloud Build failed with status: $BUILD_STATUS"
+          echo "Build metadata:"
+          gcloud builds describe "$BUILD_ID" --project "$GCP_PROJECT_ID" --format='yaml(id,status,logUrl,substitutions,images,results.buildStepImages,failureInfo)'
+          echo "Recent failed/last steps:"
+          gcloud builds describe "$BUILD_ID" --project "$GCP_PROJECT_ID" --format='table(steps.id,steps.name,steps.status,steps.args)'
           exit 1
         fi
         sleep 5
