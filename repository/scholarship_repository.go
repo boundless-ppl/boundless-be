@@ -227,7 +227,7 @@ func (r *DBScholarshipRepository) FindByID(ctx context.Context, id string) (Scho
 
 func (r *DBScholarshipRepository) findRequirements(ctx context.Context, fundingID string) ([]string, error) {
 	query := `
-		SELECT COALESCE(NULLIF(rc.label, ''), fr.req_catalog_id)
+		SELECT COALESCE(NULLIF(rc.label, ''), fr.req_catalog_id::text)
 		FROM funding_requirements fr
 		LEFT JOIN requirement_catalog rc ON rc.req_catalog_id = fr.req_catalog_id
 		WHERE fr.funding_id = $1
@@ -258,8 +258,8 @@ func (r *DBScholarshipRepository) findBenefits(ctx context.Context, fundingID st
 		SELECT
 			CASE
 				WHEN COALESCE(NULLIF(TRIM(fb.value_text), ''), '') <> ''
-					THEN COALESCE(NULLIF(bc.label, ''), fb.benefit_id) || ': ' || fb.value_text
-				ELSE COALESCE(NULLIF(bc.label, ''), fb.benefit_id)
+					THEN COALESCE(NULLIF(bc.label, ''), fb.benefit_id::text) || ': ' || fb.value_text
+				ELSE COALESCE(NULLIF(bc.label, ''), fb.benefit_id::text)
 			END
 		FROM funding_benefits fb
 		LEFT JOIN benefit_catalog bc ON bc.benefit_id = fb.benefit_id
