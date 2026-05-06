@@ -15,11 +15,11 @@ import (
 	"boundless-be/api"
 	"boundless-be/database"
 	"boundless-be/debug"
+	"boundless-be/monitoring"
 	"boundless-be/repository"
 	"boundless-be/service"
 
 	"github.com/joho/godotenv"
-	"github.com/newrelic/go-agent/v3/newrelic"
 )
 
 func main() {
@@ -41,11 +41,7 @@ func main() {
 	paymentRepo := repository.NewPaymentRepository(db)
 	dreamTrackerRepo := repository.NewDreamTrackerRepository(db)
 	scholarshipRepo := repository.NewScholarshipRepository(db)
-	newRelicApp, err := newrelic.NewApplication(
-		newrelic.ConfigAppName("boundless-be"),
-		newrelic.ConfigLicense(strings.TrimSpace(os.Getenv("NEW_RELIC_LICENSE_KEY"))),
-		newrelic.ConfigAppLogForwardingEnabled(true),
-	)
+	newRelicApp, err := monitoring.InitNewRelicApp()
 	if err != nil {
 		log.Printf("new relic disabled: %v", err)
 	}
