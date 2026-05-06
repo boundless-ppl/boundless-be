@@ -45,6 +45,7 @@ func main() {
 	if err != nil {
 		log.Printf("new relic disabled: %v", err)
 	}
+	monitoring.SetApp(newRelicApp)
 	handler := api.NewHandler(api.Dependencies{
 		UserRepo:         userRepo,
 		UnivRepo:         univRepo,

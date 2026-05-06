@@ -15,6 +15,7 @@ import (
 
 	"boundless-be/dto"
 	"boundless-be/errs"
+	"boundless-be/monitoring"
 	"boundless-be/model"
 	"boundless-be/repository"
 
@@ -509,13 +510,30 @@ func (s *DreamTrackerService) SubmitDreamRequirement(ctx context.Context, input 
 }
 
 func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context, input UploadDreamRequirementDocumentInput) (UploadDreamRequirementDocumentOutput, int, error) {
+	startedAt := time.Now()
+	var createdDoc model.Document
+	var resultErr error
+	defer func() {
+		monitoring.TrackDocumentUpload(
+			createdDoc.DocumentID,
+			input.DocumentType,
+			storageProviderName(s.storage),
+			createdDoc.MIMEType,
+			createdDoc.SizeBytes,
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if input.UserID == "" || strings.TrimSpace(input.DreamReqStatusID) == "" || strings.TrimSpace(input.DocumentType) == "" {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, errs.ErrInvalidInput
+		resultErr = errs.ErrInvalidInput
+		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, resultErr
 	}
 
 	requirement, err := s.repo.FindDreamRequirementStatusByIDAndUser(ctx, input.DreamReqStatusID, input.UserID)
 	if err != nil {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, err
+		resultErr = err
+		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, resultErr
 	}
 
 	normalizedType := canonicalizeDreamRequirementDocumentType(input.DocumentType)
@@ -535,7 +553,8 @@ func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context
 	}
 
 	if err := validateUploadHeader(input.File); err != nil {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, err
+		resultErr = err
+		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, resultErr
 	}
 
 	stored, err := s.storage.Upload(ctx, UploadInput{
@@ -544,7 +563,8 @@ func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context
 		Header:       input.File,
 	})
 	if err != nil {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusInternalServerError, err
+		resultErr = err
+		return UploadDreamRequirementDocumentOutput{}, http.StatusInternalServerError, resultErr
 	}
 
 	doc := model.Document{
@@ -558,9 +578,10 @@ func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context
 		DocumentType:     model.DocumentType(normalizedType),
 		UploadedAt:       time.Now().UTC(),
 	}
-	createdDoc, err := s.repo.CreateDocument(ctx, doc)
+	createdDoc, err = s.repo.CreateDocument(ctx, doc)
 	if err != nil {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusInternalServerError, err
+		resultErr = err
+		return UploadDreamRequirementDocumentOutput{}, http.StatusInternalServerError, resultErr
 	}
 
 	submitOutput, err := s.SubmitDreamRequirement(ctx, SubmitDreamRequirementInput{
@@ -569,7 +590,8 @@ func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context
 		DocumentID:       createdDoc.DocumentID,
 	})
 	if err != nil {
-		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, err
+		resultErr = err
+		return UploadDreamRequirementDocumentOutput{}, http.StatusBadRequest, resultErr
 	}
 
 	review := buildUploadReview(
