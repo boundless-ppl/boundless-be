@@ -15,6 +15,7 @@ import (
 
 	"boundless-be/dto"
 	"boundless-be/errs"
+	"boundless-be/monitoring"
 	"boundless-be/model"
 	"boundless-be/repository"
 
@@ -125,14 +126,32 @@ func NewRecommendationServiceWithDeps(
 }
 
 func (s *RecommendationService) UploadDocument(ctx context.Context, input UploadDocumentInput) (UploadDocumentOutput, error) {
+	startedAt := time.Now()
+	var createdDoc model.Document
+	var resultErr error
+	defer func() {
+		monitoring.TrackDocumentUpload(
+			createdDoc.DocumentID,
+			string(input.DocumentType),
+			storageProviderName(s.storage),
+			createdDoc.MIMEType,
+			createdDoc.SizeBytes,
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if input.UserID == "" {
-		return UploadDocumentOutput{}, errs.ErrUnauthorized
+		resultErr = errs.ErrUnauthorized
+		return UploadDocumentOutput{}, resultErr
 	}
 	if input.DocumentType != model.DocumentTypeTranscript && input.DocumentType != model.DocumentTypeCV {
-		return UploadDocumentOutput{}, errs.ErrInvalidInput
+		resultErr = errs.ErrInvalidInput
+		return UploadDocumentOutput{}, resultErr
 	}
 	if err := validateUploadHeader(input.File); err != nil {
-		return UploadDocumentOutput{}, err
+		resultErr = err
+		return UploadDocumentOutput{}, resultErr
 	}
 
 	stored, err := s.storage.Upload(ctx, UploadInput{
@@ -141,7 +160,8 @@ func (s *RecommendationService) UploadDocument(ctx context.Context, input Upload
 		Header:       input.File,
 	})
 	if err != nil {
-		return UploadDocumentOutput{}, err
+		resultErr = err
+		return UploadDocumentOutput{}, resultErr
 	}
 
 	doc := model.Document{
@@ -158,10 +178,12 @@ func (s *RecommendationService) UploadDocument(ctx context.Context, input Upload
 
 	created, err := s.repo.CreateDocument(ctx, doc)
 	if err != nil {
-		return UploadDocumentOutput{}, err
+		resultErr = err
+		return UploadDocumentOutput{}, resultErr
 	}
+	createdDoc = created
 
-	return UploadDocumentOutput{Document: created}, nil
+	return UploadDocumentOutput{Document: created}, resultErr
 }
 
 func (s *RecommendationService) CreateSubmission(ctx context.Context, input CreateSubmissionInput) (CreateSubmissionOutput, error) {
@@ -320,15 +342,34 @@ func (s *RecommendationService) processRecommendation(
 	cvReq *documentUploadRequest,
 	preferences dto.RecommendationPreferenceInput,
 ) (CreateRecommendationWorkflowOutput, error) {
+	startedAt := time.Now()
+	var submissionIDForMetrics string
+	var resultCount int
+	var resultErr error
+	defer func() {
+		monitoring.TrackRecommendationRequest(
+			string(mode),
+			submissionIDForMetrics,
+			"global-match-ai",
+			resultCount,
+			0,
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if userID == "" {
-		return CreateRecommendationWorkflowOutput{}, errs.ErrUnauthorized
+		resultErr = errs.ErrUnauthorized
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 	if !s.hasAIClient {
-		return CreateRecommendationWorkflowOutput{}, errs.ErrExternalService
+		resultErr = errs.ErrExternalService
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	now := time.Now().UTC()
 	submissionID := uuid.NewString()
+	submissionIDForMetrics = submissionID
 	submittedAt := now
 
 	var transcriptDoc *model.Document
@@ -338,13 +379,15 @@ func (s *RecommendationService) processRecommendation(
 	if transcriptReq != nil {
 		transcriptDoc, err = s.uploadAndPersistDocument(ctx, userID, transcriptReq.documentType, transcriptReq.header)
 		if err != nil {
-			return CreateRecommendationWorkflowOutput{}, err
+			resultErr = err
+			return CreateRecommendationWorkflowOutput{}, resultErr
 		}
 	}
 	if cvReq != nil {
 		cvDoc, err = s.uploadAndPersistDocument(ctx, userID, cvReq.documentType, cvReq.header)
 		if err != nil {
-			return CreateRecommendationWorkflowOutput{}, err
+			resultErr = err
+			return CreateRecommendationWorkflowOutput{}, resultErr
 		}
 	}
 
@@ -365,49 +408,58 @@ func (s *RecommendationService) processRecommendation(
 		Submission:  submission,
 		Preferences: legacyPrefs,
 	}); err != nil {
-		return CreateRecommendationWorkflowOutput{}, err
+		resultErr = err
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	allowedCandidates, err := s.buildAllowedCandidates(ctx, preferences)
 	if err != nil {
 		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		return CreateRecommendationWorkflowOutput{}, err
+		resultErr = err
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	aiResponse, err := s.callRecommendationAI(ctx, mode, transcriptReq, cvReq, preferences, allowedCandidates)
 	if err != nil {
 		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		return CreateRecommendationWorkflowOutput{}, fmt.Errorf("%w: %v", errs.ErrExternalService, err)
+		resultErr = fmt.Errorf("%w: %v", errs.ErrExternalService, err)
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	filteredResponse, err := s.filterRecommendationsToCatalog(ctx, aiResponse, preferences)
 	if err != nil {
 		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		return CreateRecommendationWorkflowOutput{}, err
+		resultErr = err
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	filteredResponse, err = s.enrichScholarshipRecommendations(ctx, filteredResponse)
 	if err != nil {
 		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		return CreateRecommendationWorkflowOutput{}, err
+		resultErr = err
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	resultSetID := uuid.NewString()
 	resultRows, err := mapAIResultsToRows(resultSetID, now, filteredResponse)
 	if err != nil {
 		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		return CreateRecommendationWorkflowOutput{}, fmt.Errorf("map AI result: %w", err)
+		resultErr = fmt.Errorf("map AI result: %w", err)
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
+	resultCount = len(resultRows)
 
 	if len(resultRows) > 0 {
 		if _, err := s.repo.CreateResultSet(ctx, submissionID, now, resultRows); err != nil {
 			_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-			return CreateRecommendationWorkflowOutput{}, err
+			resultErr = err
+			return CreateRecommendationWorkflowOutput{}, resultErr
 		}
 	}
 
 	if err := s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusCompleted); err != nil {
-		return CreateRecommendationWorkflowOutput{}, err
+		resultErr = err
+		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	return CreateRecommendationWorkflowOutput{
@@ -464,6 +516,12 @@ func (s *RecommendationService) callRecommendationAI(
 	preferences dto.RecommendationPreferenceInput,
 	allowedCandidates []dto.AIAllowedCandidate,
 ) (*dto.GlobalMatchAIRecommendationResponse, error) {
+	callStartedAt := time.Now()
+	var depErr error
+	defer func() {
+		monitoring.TrackExternalDependencyCall("ai_api", "recommendation", "global-match-ai", 0, callStartedAt, depErr)
+	}()
+
 	switch mode {
 	case model.RecommendationModeProfile:
 		resp, err := s.aiClient.RecommendProfile(ctx, dto.AIProfileRecommendationRequest{
@@ -473,6 +531,7 @@ func (s *RecommendationService) callRecommendationAI(
 			AllowedCandidates: allowedCandidates,
 		})
 		if err != nil {
+			depErr = err
 			return nil, err
 		}
 		return &resp, nil
@@ -483,6 +542,7 @@ func (s *RecommendationService) callRecommendationAI(
 			AllowedCandidates: allowedCandidates,
 		})
 		if err != nil {
+			depErr = err
 			return nil, err
 		}
 		return &resp, nil
@@ -493,11 +553,13 @@ func (s *RecommendationService) callRecommendationAI(
 			AllowedCandidates: allowedCandidates,
 		})
 		if err != nil {
+			depErr = err
 			return nil, err
 		}
 		return &resp, nil
 	default:
-		return nil, errs.ErrInvalidInput
+		depErr = errs.ErrInvalidInput
+		return nil, depErr
 	}
 }
 

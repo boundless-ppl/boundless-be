@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"boundless-be/monitoring"
 	"boundless-be/model"
 	"boundless-be/repository"
 
@@ -88,26 +89,45 @@ func (s *AuthService) Register(ctx context.Context, fullName, role, email, passw
 }
 
 func (s *AuthService) Login(ctx context.Context, email, password string) (AuthTokens, error) {
+	startedAt := time.Now()
+	var reason string
+	var currentUserID string
+	var resultErr error
+	defer func() {
+		monitoring.TrackLoginAttempt(currentUserID, resultErr == nil, reason, startedAt, resultErr)
+	}()
+
 	user, err := s.userRepo.FindByEmail(ctx, email)
 	if err != nil {
-		return AuthTokens{}, fmt.Errorf("%w: email not found", ErrInvalidCredentials)
+		reason = "user_not_found"
+		resultErr = fmt.Errorf("%w: email not found", ErrInvalidCredentials)
+		return AuthTokens{}, resultErr
 	}
+	currentUserID = user.UserID
 
 	now := time.Now()
 	if user.LockedUntil.After(now) {
 		remaining := time.Until(user.LockedUntil).Minutes()
-		return AuthTokens{}, fmt.Errorf("%w: %.0f minutes remaining", ErrAccountLocked, remaining)
+		reason = "account_locked"
+		resultErr = fmt.Errorf("%w: %.0f minutes remaining", ErrAccountLocked, remaining)
+		return AuthTokens{}, resultErr
 	}
 
 	if !checkPassword(user.PasswordHash, password) {
 		user = trackFailedLogin(user, now)
 		if updateErr := s.userRepo.Update(ctx, user); updateErr != nil {
-			return AuthTokens{}, fmt.Errorf("%w: track failed login: %v", ErrInvalidCredentials, updateErr)
+			reason = "track_failed_login_error"
+			resultErr = fmt.Errorf("%w: track failed login: %v", ErrInvalidCredentials, updateErr)
+			return AuthTokens{}, resultErr
 		}
 		if user.LockedUntil.After(now) {
-			return AuthTokens{}, ErrAccountLocked
+			reason = "account_locked"
+			resultErr = ErrAccountLocked
+			return AuthTokens{}, resultErr
 		}
-		return AuthTokens{}, fmt.Errorf("%w: password mismatch", ErrInvalidCredentials)
+		reason = "invalid_password"
+		resultErr = fmt.Errorf("%w: password mismatch", ErrInvalidCredentials)
+		return AuthTokens{}, resultErr
 	}
 
 	if user.FailedLoginCount != 0 || !user.FirstFailedAt.IsZero() || !user.LockedUntil.IsZero() {
@@ -119,7 +139,10 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (AuthTo
 		}
 	}
 
-	return s.tokenProvider.IssueTokens(user.UserID, user.Role)
+	reason = "success"
+	tokens, issueErr := s.tokenProvider.IssueTokens(user.UserID, user.Role)
+	resultErr = issueErr
+	return tokens, issueErr
 }
 
 func (s *AuthService) ValidateToken(token string) (string, error) {

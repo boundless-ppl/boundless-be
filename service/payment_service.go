@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"boundless-be/errs"
+	"boundless-be/monitoring"
 	"boundless-be/model"
 	"boundless-be/repository"
 
@@ -77,13 +78,31 @@ func (s *PaymentService) ListPackages(ctx context.Context) ([]model.Subscription
 }
 
 func (s *PaymentService) CreatePayment(ctx context.Context, userID, subscriptionID string) (CreatePaymentOutput, error) {
+	startedAt := time.Now()
+	var createdPayment model.Payment
+	var resultErr error
+	defer func() {
+		monitoring.TrackPaymentLifecycle(
+			createdPayment.PaymentID,
+			subscriptionID,
+			"",
+			string(createdPayment.Status),
+			createdPayment.PriceAmountSnapshot,
+			"user",
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(subscriptionID) == "" {
-		return CreatePaymentOutput{}, errs.ErrInvalidInput
+		resultErr = errs.ErrInvalidInput
+		return CreatePaymentOutput{}, resultErr
 	}
 
 	subscription, err := s.repo.FindActiveSubscriptionByID(ctx, subscriptionID)
 	if err != nil {
-		return CreatePaymentOutput{}, err
+		resultErr = err
+		return CreatePaymentOutput{}, resultErr
 	}
 
 	now := time.Now().UTC()
@@ -112,10 +131,12 @@ func (s *PaymentService) CreatePayment(ctx context.Context, userID, subscription
 
 	created, err := s.repo.CreatePayment(ctx, payment)
 	if err != nil {
-		return CreatePaymentOutput{}, err
+		resultErr = err
+		return CreatePaymentOutput{}, resultErr
 	}
+	createdPayment = created
 
-	return CreatePaymentOutput{Payment: created}, nil
+	return CreatePaymentOutput{Payment: created}, resultErr
 }
 
 func (s *PaymentService) GetMyPayment(ctx context.Context, userID, paymentID string) (PaymentDetailOutput, error) {
@@ -188,14 +209,47 @@ func (s *PaymentService) UpdatePaymentStatus(
 	adminNote *string,
 	proofDocumentID *string,
 ) (AdminUpdatePaymentStatusOutput, error) {
+	startedAt := time.Now()
+	var fromStatus string
+	var toStatus string
+	var paymentAmount int64
+	var subID string
+	var paymentIDTracked string
+	var resultErr error
+	defer func() {
+		monitoring.TrackPaymentLifecycle(
+			paymentIDTracked,
+			subID,
+			fromStatus,
+			toStatus,
+			paymentAmount,
+			"admin",
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if strings.TrimSpace(adminUserID) == "" || strings.TrimSpace(paymentID) == "" {
-		return AdminUpdatePaymentStatusOutput{}, errs.ErrInvalidInput
+		resultErr = errs.ErrInvalidInput
+		return AdminUpdatePaymentStatusOutput{}, resultErr
 	}
+	paymentIDTracked = paymentID
+
+	currentPayment, err := s.repo.FindPaymentByID(ctx, paymentID)
+	if err != nil {
+		resultErr = err
+		return AdminUpdatePaymentStatusOutput{}, resultErr
+	}
+	fromStatus = string(currentPayment.Status)
+	subID = currentPayment.SubscriptionID
+	paymentAmount = currentPayment.PriceAmountSnapshot
 
 	statusValue, err := parseRequiredStatus(status)
 	if err != nil {
-		return AdminUpdatePaymentStatusOutput{}, err
+		resultErr = err
+		return AdminUpdatePaymentStatusOutput{}, resultErr
 	}
+	toStatus = string(statusValue)
 
 	normalizedNote := trimPtr(adminNote)
 	normalizedProofID := trimPtr(proofDocumentID)
@@ -204,7 +258,8 @@ func (s *PaymentService) UpdatePaymentStatus(
 	case model.PaymentStatusSuccess:
 		startAt, err := s.resolvePaymentStartDate(ctx, paymentID, startDate)
 		if err != nil {
-			return AdminUpdatePaymentStatusOutput{}, err
+			resultErr = err
+			return AdminUpdatePaymentStatusOutput{}, resultErr
 		}
 
 		payment, userSub, err := s.repo.MarkPaymentSuccess(ctx, repository.MarkPaymentSuccessParams{
@@ -215,7 +270,8 @@ func (s *PaymentService) UpdatePaymentStatus(
 			ProofDocumentID: normalizedProofID,
 		})
 		if err != nil {
-			return AdminUpdatePaymentStatusOutput{}, err
+			resultErr = err
+			return AdminUpdatePaymentStatusOutput{}, resultErr
 		}
 
 		activeAt := userSub.StartDate.UTC()
@@ -234,28 +290,49 @@ func (s *PaymentService) UpdatePaymentStatus(
 			ProofDocumentID: normalizedProofID,
 		})
 		if err != nil {
-			return AdminUpdatePaymentStatusOutput{}, err
+			resultErr = err
+			return AdminUpdatePaymentStatusOutput{}, resultErr
 		}
 		return AdminUpdatePaymentStatusOutput{Payment: payment}, nil
 	}
 
-	return AdminUpdatePaymentStatusOutput{}, errs.ErrInvalidPaymentStatus
+	resultErr = errs.ErrInvalidPaymentStatus
+	return AdminUpdatePaymentStatusOutput{}, resultErr
 }
 
 func (s *PaymentService) UploadProofForPayment(ctx context.Context, userID, paymentID string, file *multipart.FileHeader) (model.Document, error) {
+	startedAt := time.Now()
+	var uploaded model.Document
+	var resultErr error
+	defer func() {
+		monitoring.TrackDocumentUpload(
+			uploaded.DocumentID,
+			string(model.DocumentTypePaymentProof),
+			storageProviderName(s.storage),
+			uploaded.MIMEType,
+			uploaded.SizeBytes,
+			startedAt,
+			resultErr,
+		)
+	}()
+
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(paymentID) == "" {
-		return model.Document{}, errs.ErrInvalidInput
+		resultErr = errs.ErrInvalidInput
+		return model.Document{}, resultErr
 	}
 	if err := validateUploadHeader(file); err != nil {
-		return model.Document{}, err
+		resultErr = err
+		return model.Document{}, resultErr
 	}
 
 	payment, err := s.repo.FindPaymentByIDAndUser(ctx, paymentID, userID)
 	if err != nil {
-		return model.Document{}, err
+		resultErr = err
+		return model.Document{}, resultErr
 	}
 	if payment.Status != model.PaymentStatusPending || (payment.ExpiredAt != nil && !payment.ExpiredAt.After(time.Now().UTC())) {
-		return model.Document{}, errs.ErrPaymentNotPending
+		resultErr = errs.ErrPaymentNotPending
+		return model.Document{}, resultErr
 	}
 
 	stored, err := s.storage.Upload(ctx, UploadInput{
@@ -264,7 +341,8 @@ func (s *PaymentService) UploadProofForPayment(ctx context.Context, userID, paym
 		Header:       file,
 	})
 	if err != nil {
-		return model.Document{}, err
+		resultErr = err
+		return model.Document{}, resultErr
 	}
 
 	doc := model.Document{
@@ -281,11 +359,14 @@ func (s *PaymentService) UploadProofForPayment(ctx context.Context, userID, paym
 
 	created, err := s.repo.CreateDocument(ctx, doc)
 	if err != nil {
-		return model.Document{}, err
+		resultErr = err
+		return model.Document{}, resultErr
 	}
+	uploaded = created
 
 	if err := s.repo.AttachPaymentProofDocument(ctx, paymentID, userID, created.DocumentID); err != nil {
-		return model.Document{}, err
+		resultErr = err
+		return model.Document{}, resultErr
 	}
 
 	if s.notifier != nil {
