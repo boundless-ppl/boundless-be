@@ -33,7 +33,7 @@ func applyAdminSecurityHeaders(ctx *gin.Context) {
 	ctx.Header("X-Content-Type-Options", "nosniff")
 	ctx.Header("Referrer-Policy", "no-referrer")
 	ctx.Header("Cache-Control", "no-store")
-	ctx.Header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'none'")
+	ctx.Header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'none'")
 }
 
 func generateCSRFToken() (string, error) {
