@@ -15,14 +15,9 @@ func newEmailLoginComponent() *emailLoginComponent {
 }
 
 func (c *emailLoginComponent) GetTemplate() (*htmltemplate.Template, string) {
-	tmpl, err := htmltemplate.New("login_theme1").
+	return htmltemplate.Must(htmltemplate.New("login_theme1").
 		Funcs(login.DefaultFuncMap).
-		Parse(emailLoginTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	return tmpl, "login_theme1"
+		Parse(emailLoginTmpl)), "login_theme1"
 }
 
 const emailLoginTmpl = `{{define "login_theme1"}}

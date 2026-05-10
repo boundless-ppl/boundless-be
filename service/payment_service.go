@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"boundless-be/errs"
-	"boundless-be/monitoring"
 	"boundless-be/model"
+	"boundless-be/monitoring"
 	"boundless-be/repository"
 
 	"github.com/google/uuid"
@@ -271,7 +271,8 @@ func (s *PaymentService) UpdatePaymentStatus(
 
 	switch statusValue {
 	case model.PaymentStatusSuccess:
-		startAt, err := s.resolvePaymentStartDate(ctx, paymentID, startDate)
+		// SRP: pass the already-fetched payment so resolvePaymentStartDate does not issue a redundant FindPaymentByID query.
+		startAt, err := s.resolvePaymentStartDate(ctx, currentPayment, startDate)
 		if err != nil {
 			resultErr = err
 			return AdminUpdatePaymentStatusOutput{}, resultErr
@@ -413,14 +414,9 @@ func buildPaymentNotifierFromEnv(repo repository.PaymentRepository) PaymentNotif
 	return NewPaymentNotificationService(repo, sender, adminEmail)
 }
 
-func (s *PaymentService) resolvePaymentStartDate(ctx context.Context, paymentID string, requestedStartDate *string) (time.Time, error) {
+func (s *PaymentService) resolvePaymentStartDate(ctx context.Context, payment model.Payment, requestedStartDate *string) (time.Time, error) {
 	if requestedStartDate != nil && strings.TrimSpace(*requestedStartDate) != "" {
 		return parseStartDate(requestedStartDate)
-	}
-
-	payment, err := s.repo.FindPaymentByID(ctx, paymentID)
-	if err != nil {
-		return time.Time{}, err
 	}
 
 	coverageEnd, err := s.repo.FindPremiumCoverageEndAt(ctx, payment.UserID, payment.CreatedAt.UTC())
@@ -444,6 +440,19 @@ func BuildPaymentInstruction(transactionID string, amount int64, currency, whats
 	)
 }
 
+// OCP: add a new alias here without touching parseRequiredStatus.
+var statusAliases = map[string]model.PaymentStatus{
+	"reject":   model.PaymentStatusFailed,
+	"rejected": model.PaymentStatusFailed,
+}
+
+// OCP: add a new valid status here without touching parseRequiredStatus.
+var validPaymentStatuses = map[model.PaymentStatus]struct{}{
+	model.PaymentStatusPending: {},
+	model.PaymentStatusSuccess: {},
+	model.PaymentStatusFailed:  {},
+}
+
 func parseOptionalStatus(value string) (model.PaymentStatus, error) {
 	trimmed := strings.TrimSpace(strings.ToLower(value))
 	if trimmed == "" {
@@ -455,17 +464,13 @@ func parseOptionalStatus(value string) (model.PaymentStatus, error) {
 
 func parseRequiredStatus(value string) (model.PaymentStatus, error) {
 	trimmed := strings.TrimSpace(strings.ToLower(value))
-	switch trimmed {
-	case "reject", "rejected":
-		trimmed = string(model.PaymentStatusFailed)
+	if alias, ok := statusAliases[trimmed]; ok {
+		trimmed = string(alias)
 	}
-
-	switch model.PaymentStatus(trimmed) {
-	case model.PaymentStatusPending, model.PaymentStatusSuccess, model.PaymentStatusFailed:
+	if _, ok := validPaymentStatuses[model.PaymentStatus(trimmed)]; ok {
 		return model.PaymentStatus(trimmed), nil
-	default:
-		return model.PaymentStatus(""), errs.ErrInvalidPaymentStatus
 	}
+	return model.PaymentStatus(""), errs.ErrInvalidPaymentStatus
 }
 
 func parseStartDate(startDate *string) (time.Time, error) {
