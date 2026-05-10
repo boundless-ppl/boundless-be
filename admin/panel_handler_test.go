@@ -2,11 +2,15 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"boundless-be/repository"
@@ -14,6 +18,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// failingResponseWriter is an http.ResponseWriter whose Write always errors, used to trigger template execution failures.
+type failingResponseWriter struct {
+	header http.Header
+}
+
+func (f *failingResponseWriter) Header() http.Header { return f.header }
+func (f *failingResponseWriter) Write(_ []byte) (int, error) {
+	return 0, fmt.Errorf("mock write error")
+}
+func (f *failingResponseWriter) WriteHeader(_ int) {}
 
 // ── mock service ──────────────────────────────────────────────────────────────
 
@@ -136,6 +151,22 @@ func TestHandleStatusPanelReturns500OnServiceError(t *testing.T) {
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d", rec.Code)
+	}
+}
+
+func TestHandleStatusPanelReturns500OnCSRFError(t *testing.T) {
+	svc := &mockPaymentPanelService{}
+	h := newAuthenticatedHandler(svc)
+	ctx, rec := ginTestContext("GET", "/goadmin/payment-panel/status", "")
+
+	old := randReader
+	randReader = iotest.ErrReader(errors.New("rand fail"))
+	defer func() { randReader = old }()
+
+	h.handleStatusPanel(ctx)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on CSRF generation error, got %d", rec.Code)
 	}
 }
 
@@ -439,5 +470,27 @@ func TestDeletePendingPaymentsByIDsRejectsNonUUID(t *testing.T) {
 func TestDeletePendingPaymentsByIDsRejectsPartialUUID(t *testing.T) {
 	if err := deletePendingPaymentsByIDs(nil, []string{"11111111-1111-1111-1111"}); err == nil {
 		t.Fatal("expected error for partial UUID")
+	}
+}
+
+// ── handleStatusPanel render failure ─────────────────────────────────────────
+
+func TestHandleStatusPanelLogsRenderError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &mockPaymentPanelService{listResult: service.AdminListPaymentsOutput{}}
+	h := newAuthenticatedHandler(svc)
+
+	failW := &failingResponseWriter{header: make(http.Header)}
+	ctx, _ := gin.CreateTestContext(failW)
+	ctx.Request = httptest.NewRequest("GET", "/goadmin/payment-panel/status", nil)
+
+	var logBuf strings.Builder
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	h.handleStatusPanel(ctx)
+
+	if !strings.Contains(logBuf.String(), "admin payment panel render failed") {
+		t.Fatalf("expected 'admin payment panel render failed' in log output, got: %s", logBuf.String())
 	}
 }
