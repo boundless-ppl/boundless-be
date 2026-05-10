@@ -4,15 +4,12 @@ import (
 	stdcontext "context"
 	"database/sql"
 	"fmt"
-	htmltemplate "html/template"
-	"log"
 	"strings"
 	"time"
 
-	"boundless-be/model"
-	boundlesspayment "boundless-be/service"
+	"boundless-be/repository"
 
-	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type paymentStatusPanelItem struct {
@@ -31,34 +28,9 @@ type paymentStatusPanelItem struct {
 	ProofDocumentURL *string
 }
 
-func handlePaymentStatusPanel(ctx *gin.Context, appDB *sql.DB, paymentService *boundlesspayment.PaymentService) {
-	applyAdminSecurityHeaders(ctx)
-
-	if _, ok := resolveGoAdminAppUserID(ctx, appDB); !ok {
-		ctx.Redirect(302, "/"+urlPrefix+"/login")
-		return
-	}
-
-	csrfToken, err := generateCSRFToken()
-	if err != nil {
-		log.Printf("admin payment panel csrf generation failed: %v", err)
-		ctx.String(500, "failed to load payment status panel")
-		return
-	}
-	setAdminCSRFCookie(ctx, csrfToken)
-
-	page := 1
-	pageSize := 50
-
-	result, err := paymentService.ListAdminPayments(ctx.Request.Context(), "", string(model.PaymentStatusPending), page, pageSize)
-	if err != nil {
-		log.Printf("admin payment panel load failed: %v", err)
-		ctx.String(500, "failed to load payment status panel")
-		return
-	}
-
-	items := make([]paymentStatusPanelItem, 0, len(result.Items))
-	for _, row := range result.Items {
+func buildPanelItems(rows []repository.AdminPaymentItem) []paymentStatusPanelItem {
+	items := make([]paymentStatusPanelItem, 0, len(rows))
+	for _, row := range rows {
 		expiredAtLabel := "-"
 		expiryStatus := "Belum ada batas expiry"
 		isExpired := false
@@ -71,6 +43,11 @@ func handlePaymentStatusPanel(ctx *gin.Context, appDB *sql.DB, paymentService *b
 			} else {
 				expiryStatus = "Belum Expired"
 			}
+		}
+
+		var safeProofURL *string
+		if row.ProofDocumentURL != nil && validateProofURL(*row.ProofDocumentURL) {
+			safeProofURL = row.ProofDocumentURL
 		}
 
 		items = append(items, paymentStatusPanelItem{
@@ -86,62 +63,10 @@ func handlePaymentStatusPanel(ctx *gin.Context, appDB *sql.DB, paymentService *b
 			ExpiryStatus:     expiryStatus,
 			IsExpired:        isExpired,
 			ProofDocumentID:  row.ProofDocumentID,
-			ProofDocumentURL: row.ProofDocumentURL,
+			ProofDocumentURL: safeProofURL,
 		})
 	}
-
-	pageData := struct {
-		Title  string
-		Items  []paymentStatusPanelItem
-		Prefix string
-		CSRF   string
-	}{
-		Title:  "Payment Status Panel",
-		Items:  items,
-		Prefix: "/" + urlPrefix,
-		CSRF:   csrfToken,
-	}
-
-	tmpl := htmltemplate.Must(htmltemplate.New("payment_status_panel").Parse(paymentStatusPanelTemplate))
-	if err := tmpl.Execute(ctx.Writer, pageData); err != nil {
-		log.Printf("admin payment panel render failed: %v", err)
-		ctx.String(500, "failed to render payment status panel")
-	}
-}
-
-func handlePaymentStatusUpdate(ctx *gin.Context, appDB *sql.DB, paymentService *boundlesspayment.PaymentService) {
-	applyAdminSecurityHeaders(ctx)
-
-	adminUserID, ok := resolveGoAdminAppUserID(ctx, appDB)
-	if !ok {
-		ctx.Redirect(302, "/"+urlPrefix+"/login")
-		return
-	}
-
-	if !validateAdminCSRF(ctx) {
-		ctx.String(403, "forbidden")
-		return
-	}
-
-	paymentID, status, adminNotePtr, err := validatePaymentStatusUpdateInput(
-		ctx.PostForm("payment_id"),
-		ctx.PostForm("status"),
-		ctx.PostForm("admin_note"),
-	)
-	if err != nil {
-		ctx.String(400, "invalid input")
-		return
-	}
-
-	result, err := paymentService.UpdatePaymentStatus(ctx.Request.Context(), adminUserID, paymentID, status, nil, adminNotePtr, nil)
-	if err != nil {
-		log.Printf("admin payment status update failed (payment_id=%s): %v", paymentID, err)
-		ctx.String(400, "failed to update payment status")
-		return
-	}
-
-	_ = result
-	ctx.Redirect(302, "/"+urlPrefix+"/payment-panel/status")
+	return items
 }
 
 func deletePendingPaymentsByIDs(dbConn *sql.DB, idArr []string) error {
@@ -152,6 +77,10 @@ func deletePendingPaymentsByIDs(dbConn *sql.DB, idArr []string) error {
 		paymentID = strings.TrimSpace(paymentID)
 		if paymentID == "" {
 			continue
+		}
+
+		if _, err := uuid.Parse(paymentID); err != nil {
+			return fmt.Errorf("invalid payment id format: %s", paymentID)
 		}
 
 		if _, err := dbConn.ExecContext(ctx, `
@@ -230,7 +159,7 @@ const paymentStatusPanelTemplate = `<!doctype html>
           <td>{{.Amount}}</td>
           <td>
             {{if .ProofDocumentURL}}
-              <a href="{{.ProofDocumentURL}}" target="_blank" rel="noreferrer">lihat bukti</a>
+              <a href="{{.ProofDocumentURL}}" target="_blank" rel="noopener noreferrer">lihat bukti</a>
             {{else}}
               <span class="muted">belum ada bukti</span>
             {{end}}
@@ -238,7 +167,7 @@ const paymentStatusPanelTemplate = `<!doctype html>
           <td>
             <form onsubmit="return submitStatus(event, '{{.PaymentID}}')">
 				<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
-				
+
 				<div class="row">
 					<button class="btn btn-ok" type="submit" onclick="setStatus('success')">Approve</button>
 					<button class="btn btn-no" type="submit" onclick="setStatus('failed')">Reject</button>
@@ -264,7 +193,7 @@ function setStatus(status) {
 }
 
 async function submitStatus(event, paymentID) {
-  event.preventDefault(); // ⛔ stop form redirect
+  event.preventDefault();
 
   const form = event.target;
   const adminNote = form.querySelector("textarea").value;
@@ -287,7 +216,6 @@ async function submitStatus(event, paymentID) {
       return;
     }
 
-    // reload biar data ke-refresh
     window.location.reload();
 
   } catch (err) {

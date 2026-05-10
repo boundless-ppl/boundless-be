@@ -5,8 +5,11 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +19,13 @@ import (
 const (
 	adminCSRFCookieName = "goadmin_csrf"
 	maxAdminNoteLength  = 1000
+
+	// csrfTokenExpectedLength is the character count of a base64url-encoded
+	// 32-byte token without padding (ceil(32*4/3) = 43).
+	csrfTokenExpectedLength = 43
+
+	maxAdminEmailLength    = 254
+	maxAdminPasswordLength = 128
 )
 
 func applyAdminSecurityHeaders(ctx *gin.Context) {
@@ -23,7 +33,7 @@ func applyAdminSecurityHeaders(ctx *gin.Context) {
 	ctx.Header("X-Content-Type-Options", "nosniff")
 	ctx.Header("Referrer-Policy", "no-referrer")
 	ctx.Header("Cache-Control", "no-store")
-	ctx.Header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'none'")
+	ctx.Header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'none'")
 }
 
 func generateCSRFToken() (string, error) {
@@ -48,6 +58,19 @@ func setAdminCSRFCookie(ctx *gin.Context, token string) {
 	})
 }
 
+func validateCSRFTokenFormat(token string) bool {
+	if len(token) != csrfTokenExpectedLength {
+		return false
+	}
+	for _, c := range token {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func validateAdminCSRF(ctx *gin.Context) bool {
 	cookie, err := ctx.Request.Cookie(adminCSRFCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
@@ -56,6 +79,10 @@ func validateAdminCSRF(ctx *gin.Context) bool {
 
 	formToken := strings.TrimSpace(ctx.PostForm("csrf_token"))
 	if formToken == "" {
+		return false
+	}
+
+	if !validateCSRFTokenFormat(cookie.Value) || !validateCSRFTokenFormat(formToken) {
 		return false
 	}
 
@@ -86,4 +113,22 @@ func validatePaymentStatusUpdateInput(paymentID, status, adminNote string) (stri
 	}
 
 	return paymentID, status, &adminNote, nil
+}
+
+func validateProofURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	return scheme == "http" || scheme == "https"
+}
+
+func logAdminAudit(adminUserID, action, resourceID, detail string) {
+	log.Printf("AUDIT adminUserID=%s action=%s resourceID=%s detail=%s timestamp=%s",
+		adminUserID, action, resourceID, detail,
+		time.Now().UTC().Format(time.RFC3339))
 }

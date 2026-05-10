@@ -326,3 +326,80 @@ func TestAuthMeShowsPendingPaymentApi(t *testing.T) {
 func ptrString(value string) *string {
 	return &value
 }
+
+// ── Security headers ──────────────────────────────────────────────
+
+func TestPaymentPublicRouteHasSecurityHeadersApi(t *testing.T) {
+	handler := api.NewHandler(api.Dependencies{UserRepo: newTestUserRepo(), PaymentRepo: newTestPaymentRepo()})
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions/packages", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	checks := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Cache-Control":          "no-store",
+		"Referrer-Policy":        "no-referrer",
+	}
+	for header, want := range checks {
+		if got := rec.Header().Get(header); got != want {
+			t.Errorf("header %s: expected %q, got %q", header, want, got)
+		}
+	}
+}
+
+func TestPaymentAuthRouteHasSecurityHeadersApi(t *testing.T) {
+	handler := api.NewHandler(api.Dependencies{UserRepo: newTestUserRepo(), PaymentRepo: newTestPaymentRepo()})
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewBufferString(`{"email":"admin@example.com","password":"Secret123!"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	var tokens dto.AuthResponse
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &tokens); err != nil {
+		t.Fatalf("unmarshal tokens: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/payments", bytes.NewBufferString(`{"subscription_id":"11111111-1111-1111-1111-111111111111"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	checks := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Cache-Control":          "no-store",
+		"Referrer-Policy":        "no-referrer",
+	}
+	for header, want := range checks {
+		if got := rec.Header().Get(header); got != want {
+			t.Errorf("header %s: expected %q, got %q", header, want, got)
+		}
+	}
+}
+
+func TestAdminPaymentRouteHasSecurityHeadersApi(t *testing.T) {
+	handler := api.NewHandler(api.Dependencies{UserRepo: newTestUserRepo(), PaymentRepo: newTestPaymentRepo()})
+	tokens, _ := service.NewHMACTokenManager("test-secret").IssueTokens(ADMIN_SUB_ID, "admin")
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/payments", nil)
+	req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	checks := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Cache-Control":          "no-store",
+		"Referrer-Policy":        "no-referrer",
+	}
+	for header, want := range checks {
+		if got := rec.Header().Get(header); got != want {
+			t.Errorf("header %s: expected %q, got %q", header, want, got)
+		}
+	}
+}

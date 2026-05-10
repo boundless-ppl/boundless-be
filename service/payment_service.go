@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"mime/multipart"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -23,10 +24,15 @@ const (
 	defaultPaymentChannel = "qris_manual"
 )
 
+// DIP.
+type PaymentNotifier interface {
+	RunOnce(ctx context.Context) error
+}
+
 type PaymentService struct {
 	repo     repository.PaymentRepository
 	storage  DocumentStorage
-	notifier *PaymentNotificationService
+	notifier PaymentNotifier // nil when notifications are not configured
 }
 
 type CreatePaymentOutput struct {
@@ -64,7 +70,19 @@ func NewPaymentServiceWithDeps(repo repository.PaymentRepository, storage Docume
 	return &PaymentService{
 		repo:     repo,
 		storage:  storage,
-		notifier: buildPaymentNotifierFromEnv(repo),
+		notifier: nil, // no notifier in test builds; use NewPaymentServiceWithNotifier to inject one
+	}
+}
+
+// Satisfies DIP: callers depend on the PaymentNotifier interface, not the concrete PaymentNotificationService.
+func NewPaymentServiceWithNotifier(repo repository.PaymentRepository, storage DocumentStorage, notifier PaymentNotifier) *PaymentService {
+	if storage == nil {
+		storage = mustBuildDocumentStorage()
+	}
+	return &PaymentService{
+		repo:     repo,
+		storage:  storage,
+		notifier: notifier,
 	}
 }
 
@@ -119,14 +137,11 @@ func (s *PaymentService) CreatePayment(ctx context.Context, userID, subscription
 		DiscountPriceSnapshot:  &subscription.DiscountPriceAmount,
 		BenefitsSnapshot:       cloneBenefits(subscription.Benefits),
 		PaymentChannel:         defaultPaymentChannel,
-		QrisImageURL:           strings.TrimSpace(os.Getenv("PAYMENT_QRIS_IMAGE_URL")),
+		QrisImageURL:           sanitizeQRISURL(os.Getenv("PAYMENT_QRIS_IMAGE_URL")),
 		Status:                 model.PaymentStatusPending,
 		ExpiredAt:              &expiredAt,
 		CreatedAt:              now,
 		UpdatedAt:              now,
-	}
-	if payment.QrisImageURL == "" {
-		payment.QrisImageURL = "-"
 	}
 
 	created, err := s.repo.CreatePayment(ctx, payment)
@@ -383,7 +398,7 @@ func (s *PaymentService) UploadProofForPayment(ctx context.Context, userID, paym
 	return created, nil
 }
 
-func buildPaymentNotifierFromEnv(repo repository.PaymentRepository) *PaymentNotificationService {
+func buildPaymentNotifierFromEnv(repo repository.PaymentRepository) PaymentNotifier {
 	adminEmail := strings.TrimSpace(os.Getenv("PAYMENT_ADMIN_EMAIL"))
 	if adminEmail == "" {
 		return nil
@@ -481,8 +496,24 @@ func trimPtr(value *string) *string {
 }
 
 func generateTransactionID(now time.Time) string {
-	randomSuffix := strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	return "PAY-" + now.UTC().Format("20060102-150405") + "-" + strings.ToUpper(randomSuffix)
+	suffix := strings.ToUpper(uuid.NewString()[:8])
+	return "PAY-" + now.UTC().Format("20060102-150405") + "-" + suffix
+}
+
+func sanitizeQRISURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "-"
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "-"
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "-"
+	}
+	return raw
 }
 
 func cloneBenefits(in []string) []string {

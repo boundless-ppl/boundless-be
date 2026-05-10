@@ -63,6 +63,7 @@ func (c *PaymentController) ListPackages(ctx *gin.Context) {
 func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 	userID, ok := ctx.Get(middleware.UserIDContextKey)
 	if !ok {
+		log.Printf("security: unauthenticated payment create attempt from %s", ctx.ClientIP())
 		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
 		return
 	}
@@ -89,8 +90,9 @@ func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 		case errors.Is(err, errs.ErrSubscriptionNotFound):
 			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "subscription not found"})
 		default:
+			log.Printf("CreatePayment internal error userID=%s: %v", userID.(string), err)
 			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
-				Error: err.Error(),
+				Error: "internal server error",
 			})
 		}
 		return
@@ -123,6 +125,7 @@ func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 func (c *PaymentController) GetMyPayment(ctx *gin.Context) {
 	userID, ok := ctx.Get(middleware.UserIDContextKey)
 	if !ok {
+		log.Printf("security: unauthenticated payment get attempt from %s", ctx.ClientIP())
 		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
 		return
 	}
@@ -228,6 +231,7 @@ func (c *PaymentController) ListAdminPayments(ctx *gin.Context) {
 func (c *PaymentController) UpdatePaymentStatus(ctx *gin.Context) {
 	adminUserID, ok := ctx.Get(middleware.UserIDContextKey)
 	if !ok {
+		log.Printf("security: unauthenticated payment status update attempt from %s", ctx.ClientIP())
 		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
 		return
 	}
@@ -293,6 +297,7 @@ func (c *PaymentController) UpdatePaymentStatus(ctx *gin.Context) {
 func (c *PaymentController) UploadPaymentProof(ctx *gin.Context) {
 	userID, ok := ctx.Get(middleware.UserIDContextKey)
 	if !ok {
+		log.Printf("security: unauthenticated proof upload attempt from %s", ctx.ClientIP())
 		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
 		return
 	}

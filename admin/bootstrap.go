@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"boundless-be/model"
-	"boundless-be/repository"
-	boundlesspayment "boundless-be/service"
 
 	_ "github.com/GoAdminGroup/go-admin/adapter/gin"
 	goadminctx "github.com/GoAdminGroup/go-admin/context"
@@ -24,7 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB) (*engine.Engine, error) {
+func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc PaymentPanelServicer) (*engine.Engine, error) {
 	if appDB == nil {
 		return nil, fmt.Errorf("database connection is required")
 	}
@@ -69,13 +67,11 @@ func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB) (*engine.Engin
 		return nil, err
 	}
 
-	paymentService := boundlesspayment.NewPaymentService(repository.NewPaymentRepository(appDB))
-	router.GET("/"+urlPrefix+"/payment-panel/status", func(ctx *gin.Context) {
-		handlePaymentStatusPanel(ctx, appDB, paymentService)
+	h := newPaymentPanelHandler(paymentSvc, func(ctx *gin.Context) (string, bool) {
+		return resolveGoAdminAppUserID(ctx, appDB)
 	})
-	router.POST("/"+urlPrefix+"/payment-panel/status", func(ctx *gin.Context) {
-		handlePaymentStatusUpdate(ctx, appDB, paymentService)
-	})
+	router.GET("/"+urlPrefix+"/payment-panel/status", h.handleStatusPanel)
+	router.POST("/"+urlPrefix+"/payment-panel/status", h.handleStatusUpdate)
 
 	generators := make(table.GeneratorList, len(tables))
 	for _, t := range tables {

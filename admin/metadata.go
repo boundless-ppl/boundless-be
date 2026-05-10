@@ -125,6 +125,23 @@ func discoverColumns(ctx stdcontext.Context, dbConn *sql.DB, tableName string) (
 	return meta, nil
 }
 
+// tableCustomizers maps table names to functions that apply special UI rules.
+var tableCustomizers = map[string]func(tb table.Table, db *sql.DB){
+	"admin_payment_subscribers_v": func(tb table.Table, _ *sql.DB) {
+		tb.GetInfo().HideNewButton().HideEditButton().HideDeleteButton()
+	},
+	"admin_payment_requests_v": func(tb table.Table, db *sql.DB) {
+		tb.GetInfo().HideNewButton().HideEditButton().SetDeleteFn(func(idArr []string) error {
+			return deletePendingPaymentsByIDs(db, idArr)
+		})
+	},
+	"subscriptions": func(tb table.Table, _ *sql.DB) {
+		tb.GetInfo().HideNewButton().HideEditButton().HideDeleteButton().SetDeleteFn(func([]string) error {
+			return fmt.Errorf("deleting subscriptions from admin panel is disabled")
+		})
+	},
+}
+
 func buildTable(ctx *goadminctx.Context, meta tableMeta, appDB *sql.DB) table.Table {
 	tb := table.NewDefaultTable(
 		ctx,
@@ -138,20 +155,8 @@ func buildTable(ctx *goadminctx.Context, meta tableMeta, appDB *sql.DB) table.Ta
 	}
 	info.SetTable(meta.Name).SetTitle(toLabel(meta.Name)).SetDescription("Auto-generated admin CRUD")
 
-	if meta.Name == "admin_payment_subscribers_v" {
-		info.HideNewButton().HideEditButton().HideDeleteButton()
-	}
-
-	if meta.Name == "admin_payment_requests_v" {
-		info.HideNewButton().HideEditButton().SetDeleteFn(func(idArr []string) error {
-			return deletePendingPaymentsByIDs(appDB, idArr)
-		})
-	}
-
-	if meta.Name == "subscriptions" {
-		info.HideNewButton().HideEditButton().HideDeleteButton().SetDeleteFn(func(idArr []string) error {
-			return fmt.Errorf("deleting subscriptions from admin panel is disabled")
-		})
+	if customizer, ok := tableCustomizers[meta.Name]; ok {
+		customizer(tb, appDB)
 	}
 
 	formList := tb.GetForm()
@@ -166,13 +171,18 @@ func buildTable(ctx *goadminctx.Context, meta tableMeta, appDB *sql.DB) table.Ta
 	return tb
 }
 
+// To extend coverage to a new table, add an entry here
+// isPaymentPanelTable and ensureCRUDMenus never need to change (OCP).
+var paymentPanelTableSet = map[string]struct{}{
+	"subscriptions":               {},
+	"payments":                    {},
+	"admin_payment_subscribers_v": {},
+	"admin_payment_requests_v":    {},
+}
+
 func isPaymentPanelTable(name string) bool {
-	switch name {
-	case "subscriptions", "payments", "admin_payment_subscribers_v", "admin_payment_requests_v":
-		return true
-	default:
-		return false
-	}
+	_, ok := paymentPanelTableSet[name]
+	return ok
 }
 
 func mapDBType(col columnMeta) db.DatabaseType {
