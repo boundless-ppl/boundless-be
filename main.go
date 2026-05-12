@@ -41,6 +41,7 @@ func main() {
 	paymentRepo := repository.NewPaymentRepository(db)
 	dreamTrackerRepo := repository.NewDreamTrackerRepository(db)
 	scholarshipRepo := repository.NewScholarshipRepository(db)
+	programRepo := repository.NewProgramRepository(db)
 	newRelicApp, err := monitoring.InitNewRelicApp()
 	if err != nil {
 		log.Printf("new relic disabled: %v", err)
@@ -53,6 +54,7 @@ func main() {
 		PaymentRepo:      paymentRepo,
 		DreamTrackerRepo: dreamTrackerRepo,
 		ScholarshipRepo:  scholarshipRepo,
+		ProgramRepo:      programRepo,
 		NewRelicApp:      newRelicApp,
 	})
 
