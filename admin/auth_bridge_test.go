@@ -153,6 +153,19 @@ func TestResolveGoAdminAppUserIDNoUserIDKey(t *testing.T) {
 	}
 }
 
+func TestResolveGoAdminAppUserIDMalformedUserIDType(t *testing.T) {
+	ctx := ginCtxWithCookie("go_admin_session", "token-123")
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			return oneRow([]string{"values"}, []driver.Value{`{"user_id":"abc"}`}), nil
+		},
+	})
+	_, ok := resolveGoAdminAppUserID(ctx, db)
+	if ok {
+		t.Fatal("expected false when session user_id is malformed type")
+	}
+}
+
 func TestResolveGoAdminAppUserIDSuccess(t *testing.T) {
 	ctx := ginCtxWithCookie("go_admin_session", "token-123")
 	queryCount := 0

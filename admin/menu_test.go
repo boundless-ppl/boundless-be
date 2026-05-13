@@ -862,6 +862,495 @@ func TestEnsurePaymentAdminMenusMergeIntoErrors(t *testing.T) {
 	}
 }
 
+func TestEnsurePaymentAdminMenusLegacyRenameSuccessPath(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return noRows("id"), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			case 5, 7, 9, 11:
+				return noRows("id"), nil
+			case 6:
+				return oneRow([]string{"id"}, []driver.Value{int64(201)}), nil
+			case 8:
+				return oneRow([]string{"id"}, []driver.Value{int64(202)}), nil
+			case 10:
+				return oneRow([]string{"id"}, []driver.Value{int64(203)}), nil
+			case 12:
+				return oneRow([]string{"id"}, []driver.Value{int64(204)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err != nil {
+		t.Fatalf("expected no error on legacy rename success path, got %v", err)
+	}
+}
+
+func TestEnsurePaymentAdminMenusMergeLegacyParentSuccessPath(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(91)}), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			case 5, 7, 9, 11:
+				return noRows("id"), nil
+			case 6:
+				return oneRow([]string{"id"}, []driver.Value{int64(301)}), nil
+			case 8:
+				return oneRow([]string{"id"}, []driver.Value{int64(302)}), nil
+			case 10:
+				return oneRow([]string{"id"}, []driver.Value{int64(303)}), nil
+			case 12:
+				return oneRow([]string{"id"}, []driver.Value{int64(304)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err != nil {
+		t.Fatalf("expected no error when merging legacy parent succeeds, got %v", err)
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateItemSameIDNoOpMerge(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			case 5:
+				return &adminFakeRows{
+					columns: []string{"id"},
+					rows:    [][]driver.Value{{int64(201)}, {int64(201)}},
+				}, nil
+			case 6:
+				return oneRow([]string{"id"}, []driver.Value{int64(201)}), nil
+			case 7, 9, 11:
+				return noRows("id"), nil
+			case 8:
+				return oneRow([]string{"id"}, []driver.Value{int64(202)}), nil
+			case 10:
+				return oneRow([]string{"id"}, []driver.Value{int64(203)}), nil
+			case 12:
+				return oneRow([]string{"id"}, []driver.Value{int64(204)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err != nil {
+		t.Fatalf("expected no error when duplicate item ids collapse to same keep id, got %v", err)
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateParentScanFails(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			default:
+				return &adminFakeRows{
+					columns: []string{"id", "extra"},
+					rows:    [][]driver.Value{{int64(90), "x"}},
+				}, nil
+			}
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when duplicate parent scan fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateParentIterErr(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			default:
+				return &adminIterErrRows{
+					columns: []string{"id"},
+					err:     fmt.Errorf("parent iteration failed"),
+				}, nil
+			}
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when duplicate parent row iteration fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusChildScanFails(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			default:
+				return &adminFakeRows{
+					columns: []string{"id", "uri", "extra"},
+					rows:    [][]driver.Value{{int64(9), "/old/stale", "x"}},
+				}, nil
+			}
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when payment child scan fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusChildIterErr(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			default:
+				return &adminIterErrRows{
+					columns: []string{"id", "uri"},
+					err:     fmt.Errorf("child iteration failed"),
+				}, nil
+			}
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when payment child iteration fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusDeleteStaleChildMenuFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return &adminFakeRows{
+					columns: []string{"id", "uri"},
+					rows:    [][]driver.Value{{int64(999), "/old/stale"}},
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount <= 2 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("delete stale child menu failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when deleting stale child menu fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateItemScanFails(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			default:
+				return &adminFakeRows{
+					columns: []string{"id", "extra"},
+					rows:    [][]driver.Value{{int64(101), "x"}},
+				}, nil
+			}
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when duplicate item scan fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateItemIterErr(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			default:
+				return &adminIterErrRows{
+					columns: []string{"id"},
+					err:     fmt.Errorf("duplicate item iteration failed"),
+				}, nil
+			}
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when duplicate item iteration fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusDuplicateItemMergeFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			case 5:
+				return &adminFakeRows{
+					columns: []string{"id"},
+					rows:    [][]driver.Value{{int64(101)}, {int64(102)}},
+				}, nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount == 1 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("merge duplicate item failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when duplicate item merge fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusMergeLegacyRoleMappingStepFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(91)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount == 1 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("move role mapping failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when merge legacy role mapping step fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusMergeLegacyCleanupRoleMappingFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(91)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount <= 2 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("cleanup role mapping failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when merge legacy cleanup role mapping step fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusMergeLegacyDeleteDuplicateMenuFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(91)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount <= 3 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("delete duplicate menu failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when merge legacy delete duplicate menu step fails")
+	}
+}
+
+func TestEnsurePaymentAdminMenusMergeLegacyWrapperError(t *testing.T) {
+	queryCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return oneRow([]string{"id"}, []driver.Value{int64(91)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			return nil, fmt.Errorf("merge failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected merge legacy payment admin menu wrapper error")
+	}
+}
+
+func TestEnsurePaymentAdminMenusFinalParentPermissionFails(t *testing.T) {
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 2:
+				return noRows("id"), nil
+			case 3:
+				return oneRow([]string{"id"}, []driver.Value{int64(90)}), nil
+			case 4:
+				return noRows("id", "uri"), nil
+			case 5, 7, 9, 11:
+				return noRows("id"), nil
+			case 6:
+				return oneRow([]string{"id"}, []driver.Value{int64(501)}), nil
+			case 8:
+				return oneRow([]string{"id"}, []driver.Value{int64(502)}), nil
+			case 10:
+				return oneRow([]string{"id"}, []driver.Value{int64(503)}), nil
+			case 12:
+				return oneRow([]string{"id"}, []driver.Value{int64(504)}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			if execCount <= 9 {
+				return adminFakeResult{affected: 1}, nil
+			}
+			return nil, fmt.Errorf("assign final parent permission failed")
+		},
+	})
+	if err := ensurePaymentAdminMenus(db); err == nil {
+		t.Fatal("expected error when assigning final parent menu permission fails")
+	}
+}
+
 // ── ensureScholarshipHubMenus error paths ─────────────────────────────────────
 
 func TestEnsureScholarshipHubMenusFindParentFails(t *testing.T) {

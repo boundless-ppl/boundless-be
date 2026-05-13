@@ -220,9 +220,9 @@ type adminIterErrRows struct {
 	err     error
 }
 
-func (r *adminIterErrRows) Columns() []string            { return r.columns }
-func (r *adminIterErrRows) Close() error                 { return nil }
-func (r *adminIterErrRows) Next(_ []driver.Value) error  { return r.err }
+func (r *adminIterErrRows) Columns() []string           { return r.columns }
+func (r *adminIterErrRows) Close() error                { return nil }
+func (r *adminIterErrRows) Next(_ []driver.Value) error { return r.err }
 
 func TestDiscoverTablesIterError(t *testing.T) {
 	db := newAdminFakeDB(t, &adminFakeBehavior{
@@ -360,5 +360,73 @@ func TestBuildTableWithPaymentRequestsViewCustomizer(t *testing.T) {
 	tb := buildTable(ctx, meta, db)
 	if tb == nil {
 		t.Fatal("expected non-nil table for admin_payment_requests_v")
+	}
+}
+
+func TestBuildTableSubscriptionsDeleteFnReturnsDisabledError(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	ctx := goadminctx.NewContext(req)
+	meta := tableMeta{
+		Name:    "subscriptions",
+		Primary: columnMeta{Name: "id", DataType: "bigint"},
+		Columns: []columnMeta{{Name: "id", DataType: "bigint", IsPrimary: true}},
+	}
+	db := newAdminFakeDB(t, &adminFakeBehavior{})
+	tb := buildTable(ctx, meta, db)
+	if tb == nil {
+		t.Fatal("expected non-nil table for subscriptions")
+	}
+	if tb.GetInfo().DeleteFn == nil {
+		t.Fatal("expected subscriptions customizer to set DeleteFn")
+	}
+
+	err := tb.GetInfo().DeleteFn([]string{"1"})
+	if err == nil {
+		t.Fatal("expected delete fn to reject subscriptions deletion")
+	}
+}
+
+func TestBuildTablePaymentRequestsDeleteFnDelegatesToBusinessDelete(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	ctx := goadminctx.NewContext(req)
+	meta := tableMeta{
+		Name:    "admin_payment_requests_v",
+		Primary: columnMeta{Name: "payment_id", DataType: "uuid"},
+		Columns: []columnMeta{{Name: "payment_id", DataType: "uuid", IsPrimary: true}},
+	}
+	queryCount := 0
+	execCount := 0
+	db := newAdminFakeDB(t, &adminFakeBehavior{
+		queryFn: func(_ string, _ []driver.NamedValue) (driver.Rows, error) {
+			queryCount++
+			switch queryCount {
+			case 1:
+				return oneRow([]string{"status"}, []driver.Value{"pending"}), nil
+			case 2:
+				return oneRow([]string{"status"}, []driver.Value{"pending"}), nil
+			}
+			return nil, fmt.Errorf("unexpected query #%d", queryCount)
+		},
+		execFn: func(_ string, _ []driver.NamedValue) (driver.Result, error) {
+			execCount++
+			return adminFakeResult{affected: 1}, nil
+		},
+	})
+	tb := buildTable(ctx, meta, db)
+	if tb == nil {
+		t.Fatal("expected non-nil table for admin_payment_requests_v")
+	}
+	if tb.GetInfo().DeleteFn == nil {
+		t.Fatal("expected payment requests customizer to set DeleteFn")
+	}
+
+	if err := tb.GetInfo().DeleteFn([]string{
+		"11111111-1111-1111-1111-111111111111",
+		"22222222-2222-2222-2222-222222222222",
+	}); err != nil {
+		t.Fatalf("expected delete fn to succeed for pending payments, got %v", err)
+	}
+	if execCount == 0 {
+		t.Fatal("expected delete fn to execute business deletion statements")
 	}
 }
