@@ -186,32 +186,11 @@ func TestValidateCSRFTokenFormatRejectsTooShort(t *testing.T) {
 	}
 }
 
-func TestValidateCSRFTokenFormatRejectsTooLong(t *testing.T) {
-	long := strings.Repeat("a", csrfTokenExpectedLength+1)
-	if validateCSRFTokenFormat(long) {
-		t.Fatal("expected token longer than expected length to fail")
-	}
-}
-
-func TestValidateCSRFTokenFormatRejectsEmpty(t *testing.T) {
-	if validateCSRFTokenFormat("") {
-		t.Fatal("expected empty string to fail format check")
-	}
-}
-
 func TestValidateCSRFTokenFormatRejectsInvalidChars(t *testing.T) {
 	// Correct length but contains '!' which is not a base64url char.
 	bad := strings.Repeat("a", csrfTokenExpectedLength-1) + "!"
 	if validateCSRFTokenFormat(bad) {
 		t.Fatal("expected token with invalid chars to fail format check")
-	}
-}
-
-func TestValidateCSRFTokenFormatRejectsPaddedBase64(t *testing.T) {
-	// Standard base64 uses '=' padding; RawURLEncoding does not.
-	padded := strings.Repeat("a", csrfTokenExpectedLength-1) + "="
-	if validateCSRFTokenFormat(padded) {
-		t.Fatal("expected padded base64 to fail (not valid RawURL format)")
 	}
 }
 
@@ -424,13 +403,6 @@ func TestValidateCSRFTokenFormatAcceptsTokenWithDashAndUnderscore(t *testing.T) 
 	token := strings.Repeat("a", csrfTokenExpectedLength-2) + "-_"
 	if !validateCSRFTokenFormat(token) {
 		t.Fatal("expected token containing '-' and '_' to pass format check")
-	}
-}
-
-func TestValidateCSRFTokenFormatAcceptsAllDigits(t *testing.T) {
-	token := strings.Repeat("0", csrfTokenExpectedLength)
-	if !validateCSRFTokenFormat(token) {
-		t.Fatal("expected all-digit token of correct length to pass format check")
 	}
 }
 

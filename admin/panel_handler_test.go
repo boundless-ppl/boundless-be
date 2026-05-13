@@ -81,17 +81,6 @@ func ginTestContext(method, path, body string) (*gin.Context, *httptest.Response
 	return ctx, rec
 }
 
-func validCSRFPair(t *testing.T) (token string, addCookie func(*http.Request)) {
-	t.Helper()
-	tok, err := generateCSRFToken()
-	if err != nil {
-		t.Fatalf("generateCSRFToken: %v", err)
-	}
-	return tok, func(req *http.Request) {
-		req.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
-	}
-}
-
 // ── handleStatusPanel ─────────────────────────────────────────────────────────
 
 func TestHandleStatusPanelRedirectsWhenUnauthenticated(t *testing.T) {
@@ -216,7 +205,7 @@ func TestHandleStatusUpdateRejectsMissingCSRF(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsMismatchedCSRF(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, _ := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	differentTok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
@@ -231,10 +220,10 @@ func TestHandleStatusUpdateRejectsMismatchedCSRF(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsInvalidPaymentID(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=not-a-uuid&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -245,10 +234,10 @@ func TestHandleStatusUpdateRejectsInvalidPaymentID(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsInvalidStatus(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=approved&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -260,10 +249,10 @@ func TestHandleStatusUpdateRejectsInvalidStatus(t *testing.T) {
 func TestHandleStatusUpdateSuccessRedirects(t *testing.T) {
 	svc := &mockPaymentPanelService{}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -287,10 +276,10 @@ func TestHandleStatusUpdateSuccessRedirects(t *testing.T) {
 func TestHandleStatusUpdateSuccessWithFailedStatus(t *testing.T) {
 	svc := &mockPaymentPanelService{}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=22222222-2222-2222-2222-222222222222&status=failed&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -306,10 +295,10 @@ func TestHandleStatusUpdateSuccessWithFailedStatus(t *testing.T) {
 func TestHandleStatusUpdateReturns400OnServiceError(t *testing.T) {
 	svc := &mockPaymentPanelService{updateErr: fmt.Errorf("service unavailable")}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
