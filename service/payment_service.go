@@ -63,14 +63,14 @@ func NewPaymentService(repo repository.PaymentRepository) *PaymentService {
 	}
 }
 
-func NewPaymentServiceWithDeps(repo repository.PaymentRepository, storage DocumentStorage) *PaymentService {
+func NewPaymentServiceForTest(repo repository.PaymentRepository, storage DocumentStorage) *PaymentService {
 	if storage == nil {
 		storage = mustBuildDocumentStorage()
 	}
 	return &PaymentService{
 		repo:     repo,
 		storage:  storage,
-		notifier: nil, // no notifier in test builds; use NewPaymentServiceWithNotifier to inject one
+		notifier: nil, // notifications disabled; use NewPaymentServiceWithNotifier to inject one
 	}
 }
 

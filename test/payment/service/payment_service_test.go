@@ -294,7 +294,7 @@ func TestUpdatePaymentStatusUsesCoverageEndAtPurchaseTime(t *testing.T) {
 		},
 		premiumCoverageEnd: &coverageEnd,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", string(model.PaymentStatusSuccess), nil, nil, nil)
 	if err != nil {
@@ -317,7 +317,7 @@ func TestUploadProofForPaymentAttachesDocument(t *testing.T) {
 			TransactionID: "TX-1",
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{stored: service.StoredObject{
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{stored: service.StoredObject{
 		StoragePath: "uploads/user-1/payment_proof/proof.pdf",
 		PublicURL:   "http://local/uploads/user-1/payment_proof/proof.pdf",
 		SizeBytes:   8,
@@ -376,7 +376,7 @@ func TestUploadProofForPaymentRejectsFinalizedPayment(t *testing.T) {
 			Status:    model.PaymentStatusSuccess,
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{stored: service.StoredObject{}})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{stored: service.StoredObject{}})
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
@@ -397,7 +397,7 @@ func TestUploadProofForPaymentRejectsExpiredPendingPayment(t *testing.T) {
 			UpdatedAt: expired.Add(-time.Hour),
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{stored: service.StoredObject{}})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{stored: service.StoredObject{}})
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
@@ -428,7 +428,7 @@ func TestCreatePaymentUsesSubscriptionSnapshotAndDefaultQris(t *testing.T) {
 		},
 	}
 
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
@@ -464,7 +464,7 @@ func TestListPackagesReturnsFixedPricingFromRepository(t *testing.T) {
 			DiscountPriceAmount: 109000,
 		}},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.ListPackages(context.Background())
 	if err != nil {
@@ -483,7 +483,7 @@ func TestListPackagesReturnsFixedPricingFromRepository(t *testing.T) {
 
 func TestCreatePaymentRejectsBlankIdentifiers(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.CreatePayment(context.Background(), "", "sub-1")
 	if err != errs.ErrInvalidInput {
@@ -504,7 +504,7 @@ func TestGetMyPaymentBuildsPremiumWindowFromPaidAtFallback(t *testing.T) {
 		},
 		userSubByPaymentErr: sql.ErrNoRows,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
 	if err != nil {
@@ -520,7 +520,7 @@ func TestGetMyPaymentBuildsPremiumWindowFromPaidAtFallback(t *testing.T) {
 
 func TestListAdminPaymentsNormalizesPagination(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "alice", "pending", -1, 500)
 	if err != nil {
@@ -542,7 +542,7 @@ func TestListAdminPaymentsNormalizesPagination(t *testing.T) {
 
 func TestUpdatePaymentStatusFailedTrimsOptionalValues(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 	note := "  duplicate transfer  "
 	proof := "   "
 
@@ -568,7 +568,7 @@ func TestUpdatePaymentStatusFailedTrimsOptionalValues(t *testing.T) {
 
 func TestUpdatePaymentStatusRejectAliasMapsToFailed(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(
 		context.Background(),
@@ -651,7 +651,7 @@ func TestPaymentNotificationRunOnceReturnsSendError(t *testing.T) {
 
 func TestGetMyPaymentInvalidInput(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.GetMyPayment(context.Background(), "", "")
 	if err != errs.ErrInvalidInput {
@@ -664,7 +664,7 @@ func TestGetMyPaymentReturnsRepoErrorWhenUserSubLookupFails(t *testing.T) {
 		paymentByUser:       model.Payment{PaymentID: "pay-1", UserID: USER_SUB_ID, Status: model.PaymentStatusSuccess},
 		userSubByPaymentErr: errs.ErrExternalService,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
 	if err != errs.ErrExternalService {
@@ -674,7 +674,7 @@ func TestGetMyPaymentReturnsRepoErrorWhenUserSubLookupFails(t *testing.T) {
 
 func TestListAdminPaymentsInvalidStatus(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "", "unknown", 1, 10)
 	if err != errs.ErrInvalidPaymentStatus {
@@ -684,7 +684,7 @@ func TestListAdminPaymentsInvalidStatus(t *testing.T) {
 
 func TestUpdatePaymentStatusInvalidInput(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "", "", string(model.PaymentStatusSuccess), nil, nil, nil)
 	if err != errs.ErrInvalidInput {
@@ -705,7 +705,7 @@ func TestUpdatePaymentStatusSuccessWithExplicitStartDate(t *testing.T) {
 			Status:                 model.PaymentStatusPending,
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 	start := "2026-04-10"
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", &start, nil, nil)
@@ -719,7 +719,7 @@ func TestUpdatePaymentStatusSuccessWithExplicitStartDate(t *testing.T) {
 
 func TestUploadProofForPaymentInvalidInput(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UploadProofForPayment(context.Background(), "", "", nil)
 	if err != errs.ErrInvalidInput {
@@ -732,7 +732,7 @@ func TestUploadProofForPaymentAttachError(t *testing.T) {
 		paymentByUser:  model.Payment{PaymentID: "pay-1", UserID: USER_SUB_ID, Status: model.PaymentStatusPending},
 		attachProofErr: errs.ErrExternalService,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{stored: service.StoredObject{StoragePath: "x", PublicURL: "y", MIMEType: "application/pdf", SizeBytes: 10}})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{stored: service.StoredObject{StoragePath: "x", PublicURL: "y", MIMEType: "application/pdf", SizeBytes: 10}})
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
@@ -751,7 +751,7 @@ func TestMain(m *testing.M) {
 
 func TestListPackagesReturnsRepoError(t *testing.T) {
 	repo := &fakePaymentRepo{activeSubsErr: errs.ErrExternalService}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListPackages(context.Background())
 	if err != errs.ErrExternalService {
@@ -761,7 +761,7 @@ func TestListPackagesReturnsRepoError(t *testing.T) {
 
 func TestListPackagesReturnsEmptySlice(t *testing.T) {
 	repo := &fakePaymentRepo{activeSubscriptions: []model.Subscription{}}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.ListPackages(context.Background())
 	if err != nil {
@@ -776,7 +776,7 @@ func TestListPackagesReturnsEmptySlice(t *testing.T) {
 
 func TestCreatePaymentSubscriptionNotFound(t *testing.T) {
 	repo := &fakePaymentRepo{activeSubByIDErr: errs.ErrSubscriptionNotFound}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-999")
 	if err != errs.ErrSubscriptionNotFound {
@@ -789,7 +789,7 @@ func TestCreatePaymentRepoCreateError(t *testing.T) {
 		activeSubByID:    model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
 		createPaymentErr: errs.ErrExternalService,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
 	if err != errs.ErrExternalService {
@@ -802,7 +802,7 @@ func TestCreatePaymentSetsValidQrisURLFromEnv(t *testing.T) {
 	repo := &fakePaymentRepo{
 		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
 	if err != nil {
@@ -819,7 +819,7 @@ func TestCreatePaymentSanitizesInvalidQrisScheme(t *testing.T) {
 	repo := &fakePaymentRepo{
 		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
 	if err != nil {
@@ -835,7 +835,7 @@ func TestCreatePaymentSanitizesDataURIQris(t *testing.T) {
 	repo := &fakePaymentRepo{
 		activeSubByID: model.Subscription{SubscriptionID: "sub-1", Name: "Scholar", DurationMonths: 3, DiscountPriceAmount: 100},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "sub-1")
 	if err != nil {
@@ -848,7 +848,7 @@ func TestCreatePaymentSanitizesDataURIQris(t *testing.T) {
 
 func TestCreatePaymentRejectsEmptySubscriptionID(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.CreatePayment(context.Background(), USER_SUB_ID, "")
 	if err != errs.ErrInvalidInput {
@@ -866,7 +866,7 @@ func TestGetMyPaymentPendingStatusHasNoPremiumDates(t *testing.T) {
 			Status:    model.PaymentStatusPending,
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
 	if err != nil {
@@ -882,7 +882,7 @@ func TestGetMyPaymentPendingStatusHasNoPremiumDates(t *testing.T) {
 
 func TestGetMyPaymentNotFound(t *testing.T) {
 	repo := &fakePaymentRepo{paymentByUserErr: errs.ErrPaymentNotFound}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-missing")
 	if err != errs.ErrPaymentNotFound {
@@ -906,7 +906,7 @@ func TestGetMyPaymentSuccessWithUserSubscription(t *testing.T) {
 			EndDate:            end,
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
 	if err != nil {
@@ -924,7 +924,7 @@ func TestGetMyPaymentSuccessWithUserSubscription(t *testing.T) {
 
 func TestUpdatePaymentStatusPaymentNotFoundForSuccess(t *testing.T) {
 	repo := &fakePaymentRepo{paymentByIDErr: errs.ErrPaymentNotFound}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-missing", "success", nil, nil, nil)
 	if err != errs.ErrPaymentNotFound {
@@ -941,7 +941,7 @@ func TestUpdatePaymentStatusMarkSuccessRepoError(t *testing.T) {
 		},
 		markSuccessErr: errs.ErrExternalService,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
 	if err != errs.ErrExternalService {
@@ -951,7 +951,7 @@ func TestUpdatePaymentStatusMarkSuccessRepoError(t *testing.T) {
 
 func TestUpdatePaymentStatusInvalidStartDateFormat(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 	badDate := "not-a-date"
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", &badDate, nil, nil)
@@ -972,7 +972,7 @@ func TestUpdatePaymentStatusSuccessWithNoCoverage(t *testing.T) {
 		},
 		premiumCoverageEnd: nil,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
 	if err != nil {
@@ -985,7 +985,7 @@ func TestUpdatePaymentStatusSuccessWithNoCoverage(t *testing.T) {
 
 func TestUpdatePaymentStatusPendingIsInvalidUpdate(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "pending", nil, nil, nil)
 	if err != errs.ErrInvalidPaymentStatus {
@@ -995,7 +995,7 @@ func TestUpdatePaymentStatusPendingIsInvalidUpdate(t *testing.T) {
 
 func TestUpdatePaymentStatusMarkFailedRepoError(t *testing.T) {
 	repo := &fakePaymentRepo{markFailedErr: errs.ErrExternalService}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "failed", nil, nil, nil)
 	if err != errs.ErrExternalService {
@@ -1010,7 +1010,7 @@ func TestUploadProofStorageFails(t *testing.T) {
 		paymentByUser: model.Payment{PaymentID: "pay-1", UserID: USER_SUB_ID, Status: model.PaymentStatusPending},
 	}
 	storage := &fakeDocumentStorage{err: errs.ErrExternalService}
-	svc := service.NewPaymentServiceWithDeps(repo, storage)
+	svc := service.NewPaymentServiceForTest(repo, storage)
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
@@ -1025,7 +1025,7 @@ func TestUploadProofCreateDocumentFails(t *testing.T) {
 		createDocErr:  errs.ErrExternalService,
 	}
 	storage := &fakeDocumentStorage{stored: service.StoredObject{StoragePath: "x", PublicURL: "http://x", MIMEType: "application/pdf", SizeBytes: 10}}
-	svc := service.NewPaymentServiceWithDeps(repo, storage)
+	svc := service.NewPaymentServiceForTest(repo, storage)
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", header)
@@ -1036,7 +1036,7 @@ func TestUploadProofCreateDocumentFails(t *testing.T) {
 
 func TestUploadProofPaymentNotFound(t *testing.T) {
 	repo := &fakePaymentRepo{paymentByUserErr: errs.ErrPaymentNotFound}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	header := makeProofHeader(t)
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-missing", header)
@@ -1047,7 +1047,7 @@ func TestUploadProofPaymentNotFound(t *testing.T) {
 
 func TestUploadProofForPaymentNilFileHeader(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UploadProofForPayment(context.Background(), USER_SUB_ID, "pay-1", nil)
 	if err != errs.ErrInvalidInput {
@@ -1059,7 +1059,7 @@ func TestUploadProofForPaymentNilFileHeader(t *testing.T) {
 
 func TestListAdminPaymentsPage2CalculatesOffset(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "", "", 2, 10)
 	if err != nil {
@@ -1075,7 +1075,7 @@ func TestListAdminPaymentsPage2CalculatesOffset(t *testing.T) {
 
 func TestListAdminPaymentsEmptyStatusPassesThrough(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 20)
 	if err != nil {
@@ -1088,7 +1088,7 @@ func TestListAdminPaymentsEmptyStatusPassesThrough(t *testing.T) {
 
 func TestListAdminPaymentsRepoError(t *testing.T) {
 	repo := &fakePaymentRepo{listAdminErr: errs.ErrExternalService}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 20)
 	if err != errs.ErrExternalService {
@@ -1107,8 +1107,8 @@ func TestPaymentServiceAcceptsCustomNotifier(t *testing.T) {
 			Status:    model.PaymentStatusPending,
 		},
 	}
-	notifierCalled := false
-	notifier := &recordingNotifier{onRun: func() { notifierCalled = true }}
+	called := make(chan struct{}, 1)
+	notifier := &recordingNotifier{onRun: func() { called <- struct{}{} }}
 
 	svc := service.NewPaymentServiceWithNotifier(repo, &fakeDocumentStorage{stored: service.StoredObject{
 		StoragePath: "x",
@@ -1123,8 +1123,9 @@ func TestPaymentServiceAcceptsCustomNotifier(t *testing.T) {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-	if !notifierCalled {
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
 		t.Fatal("expected custom notifier to be called after proof upload")
 	}
 }
@@ -1151,7 +1152,7 @@ func TestUpdatePaymentStatusSuccessWhenCoverageEndAtFails(t *testing.T) {
 		},
 		premiumCoverageEndErr: errs.ErrExternalService,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
 	if err != errs.ErrExternalService {
@@ -1170,7 +1171,7 @@ func TestUpdatePaymentStatusSuccessWithRFC3339StartDate(t *testing.T) {
 			Status:                 model.PaymentStatusPending,
 		},
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 	start := "2026-05-01T08:00:00Z"
 
 	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", &start, nil, nil)
@@ -1193,7 +1194,7 @@ func TestGetMyPaymentSuccessNoPaidAtAndNoUserSub(t *testing.T) {
 		},
 		userSubByPaymentErr: sql.ErrNoRows,
 	}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
 	if err != nil {
@@ -1206,7 +1207,7 @@ func TestGetMyPaymentSuccessNoPaidAtAndNoUserSub(t *testing.T) {
 
 func TestListAdminPaymentsDefaultPageSize(t *testing.T) {
 	repo := &fakePaymentRepo{}
-	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
 
 	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 0)
 	if err != nil {
