@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
@@ -55,9 +56,11 @@ type fakePaymentRepo struct {
 	markFailedParams   repository.MarkPaymentFailedParams
 	markFailedOutput   model.Payment
 	markFailedErr      error
-	markSentPaymentID  string
-	markSentAt         time.Time
-	notifications      []repository.PendingPaymentNotification
+	markSentPaymentID    string
+	markSentAt           time.Time
+	markSentErr          error
+	listNotificationsErr error
+	notifications        []repository.PendingPaymentNotification
 }
 
 func (f *fakePaymentRepo) ListActiveSubscriptions(ctx context.Context) ([]model.Subscription, error) {
@@ -159,6 +162,9 @@ func (f *fakePaymentRepo) ListAdminPayments(ctx context.Context, params reposito
 }
 
 func (f *fakePaymentRepo) ListPendingPaymentNotifications(ctx context.Context, limit int) ([]repository.PendingPaymentNotification, error) {
+	if f.listNotificationsErr != nil {
+		return nil, f.listNotificationsErr
+	}
 	return f.notifications, nil
 }
 
@@ -172,7 +178,7 @@ func (f *fakePaymentRepo) AttachPaymentProofDocument(ctx context.Context, paymen
 func (f *fakePaymentRepo) MarkPaymentNotificationSent(ctx context.Context, paymentID string, notifiedAt time.Time) error {
 	f.markSentPaymentID = paymentID
 	f.markSentAt = notifiedAt
-	return nil
+	return f.markSentErr
 }
 
 func (f *fakePaymentRepo) MarkPaymentSuccess(ctx context.Context, params repository.MarkPaymentSuccessParams) (model.Payment, model.UserSubscription, error) {
@@ -1215,5 +1221,109 @@ func TestListAdminPaymentsDefaultPageSize(t *testing.T) {
 	}
 	if repo.listAdminParams.Limit != 20 {
 		t.Fatalf("expected default limit 20 for zero pageSize, got %d", repo.listAdminParams.Limit)
+	}
+}
+
+// ── PaymentNotificationService RunOnce error paths ────────────────────────────
+
+func TestPaymentNotificationRunOnceFetchError(t *testing.T) {
+	repo := &fakePaymentRepo{listNotificationsErr: errors.New("db down")}
+	svc := service.NewPaymentNotificationService(repo, &fakePaymentSender{}, "admin@example.com")
+
+	err := svc.RunOnce(context.Background())
+	if err == nil {
+		t.Fatal("expected error from RunOnce when fetch fails")
+	}
+}
+
+func TestPaymentNotificationRunOnceMarkSentError(t *testing.T) {
+	repo := &fakePaymentRepo{
+		notifications: []repository.PendingPaymentNotification{{
+			PaymentID:        "pay-1",
+			TransactionID:    "TX-1",
+			UserID:           USER_SUB_ID,
+			UserName:         "Alice",
+			UserEmail:        "alice@example.com",
+			PackageName:      "The Scholar",
+			Amount:           299000,
+			ProofDocumentURL: "http://local/proof.pdf",
+			CreatedAt:        time.Now().UTC(),
+		}},
+		markSentErr: errors.New("db down"),
+	}
+	svc := service.NewPaymentNotificationService(repo, &fakePaymentSender{}, "admin@example.com")
+
+	err := svc.RunOnce(context.Background())
+	if err == nil {
+		t.Fatal("expected error from RunOnce when mark sent fails")
+	}
+}
+
+// ── UpdatePaymentStatus invalid status string ─────────────────────────────────
+
+func TestUpdatePaymentStatusInvalidStatusStringService(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByID: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusPending,
+		},
+	}
+	svc := service.NewPaymentServiceForTest(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "bogus", nil, nil, nil)
+	if !errors.Is(err, errs.ErrInvalidPaymentStatus) {
+		t.Fatalf("expected %v for unknown status string, got %v", errs.ErrInvalidPaymentStatus, err)
+	}
+}
+
+// ── NewSMTPEmailSenderFromEnv invalid port ────────────────────────────────────
+
+func TestNewSMTPEmailSenderInvalidPortService(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_PORT", "notaport")
+	t.Setenv("SMTP_USERNAME", "sender@example.com")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_FROM_EMAIL", "")
+	t.Setenv("SMTP_FROM_NAME", "")
+
+	_, err := service.NewSMTPEmailSenderFromEnv()
+	if err == nil {
+		t.Fatal("expected error for invalid SMTP_PORT value")
+	}
+}
+
+// ── NewSMTPEmailSenderFromEnv custom valid port ───────────────────────────────
+
+func TestNewSMTPEmailSenderCustomPortService(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_PORT", "465")
+	t.Setenv("SMTP_USERNAME", "sender@example.com")
+	t.Setenv("SMTP_PASSWORD", "secret")
+	t.Setenv("SMTP_FROM_EMAIL", "")
+	t.Setenv("SMTP_FROM_NAME", "")
+
+	sender, err := service.NewSMTPEmailSenderFromEnv()
+	if err != nil {
+		t.Fatalf("expected nil error for valid custom port 465, got %v", err)
+	}
+	if sender == nil {
+		t.Fatal("expected non-nil sender")
+	}
+}
+
+// ── NewSMTPEmailSenderFromEnv missing FROM_EMAIL and USERNAME ─────────────────
+
+func TestNewSMTPEmailSenderMissingEmailAndUsernameService(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_PORT", "")
+	t.Setenv("SMTP_USERNAME", "")
+	t.Setenv("SMTP_FROM_EMAIL", "")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_FROM_NAME", "")
+
+	_, err := service.NewSMTPEmailSenderFromEnv()
+	if err == nil {
+		t.Fatal("expected error when both SMTP_FROM_EMAIL and SMTP_USERNAME are empty")
 	}
 }
