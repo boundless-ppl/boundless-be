@@ -15,8 +15,8 @@ import (
 
 	"boundless-be/dto"
 	"boundless-be/errs"
-	"boundless-be/monitoring"
 	"boundless-be/model"
+	"boundless-be/monitoring"
 	"boundless-be/repository"
 
 	"github.com/google/uuid"
@@ -91,23 +91,48 @@ type CreateRecommendationWorkflowOutput struct {
 }
 
 type RecommendationService struct {
-	repo        repository.RecommendationRepository
-	storage     DocumentStorage
-	aiClient    RecommendationAIClient
-	hasAIClient bool
+	repo         repository.RecommendationRepository
+	storage      DocumentStorage
+	aiClient     RecommendationAIClient
+	hasAIClient  bool
+	documents    recommendationDocumentUseCase
+	catalog      recommendationCatalogUseCase
+	scholarship  recommendationScholarshipUseCase
+	resultMapper recommendationResultMapperUseCase
+	jobQueue     chan recommendationAsyncJob
+	asyncEnabled bool
+}
+
+type recommendationAsyncJob struct {
+	submissionID       string
+	userID             string
+	mode               model.RecommendationMode
+	preferences        dto.RecommendationPreferenceInput
+	transcriptDocument *string
+	cvDocument         *string
+	attempt            int
 }
 
 func NewRecommendationService(repo repository.RecommendationRepository) *RecommendationService {
 	storage := mustBuildDocumentStorage()
 
 	aiURL := strings.TrimSpace(os.Getenv("AI_SERVICE_URL"))
+	asyncEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("RECOMMENDATION_ASYNC_ENABLED")), "true")
 	service := &RecommendationService{
-		repo:    repo,
-		storage: storage,
+		repo:         repo,
+		storage:      storage,
+		asyncEnabled: asyncEnabled,
 	}
 	if aiURL != "" {
 		service.aiClient = NewHTTPRecommendationAIClient(aiURL)
 		service.hasAIClient = true
+	}
+	service.documents = newRecommendationDocumentUseCase(service.repo, service.storage)
+	service.catalog = newRecommendationCatalogUseCase(service.repo)
+	service.scholarship = newRecommendationScholarshipUseCase(service.repo)
+	service.resultMapper = newRecommendationResultMapperUseCase()
+	if service.asyncEnabled {
+		service.startRecommendationWorkers(2)
 	}
 	return service
 }
@@ -117,12 +142,18 @@ func NewRecommendationServiceWithDeps(
 	storage DocumentStorage,
 	aiClient RecommendationAIClient,
 ) *RecommendationService {
-	return &RecommendationService{
-		repo:        repo,
-		storage:     storage,
-		aiClient:    aiClient,
-		hasAIClient: aiClient != nil,
+	service := &RecommendationService{
+		repo:         repo,
+		storage:      storage,
+		aiClient:     aiClient,
+		hasAIClient:  aiClient != nil,
+		asyncEnabled: false,
 	}
+	service.documents = newRecommendationDocumentUseCase(service.repo, service.storage)
+	service.catalog = newRecommendationCatalogUseCase(service.repo)
+	service.scholarship = newRecommendationScholarshipUseCase(service.repo)
+	service.resultMapper = newRecommendationResultMapperUseCase()
+	return service
 }
 
 func (s *RecommendationService) UploadDocument(ctx context.Context, input UploadDocumentInput) (UploadDocumentOutput, error) {
@@ -154,36 +185,14 @@ func (s *RecommendationService) UploadDocument(ctx context.Context, input Upload
 		return UploadDocumentOutput{}, resultErr
 	}
 
-	stored, err := s.storage.Upload(ctx, UploadInput{
-		UserID:       input.UserID,
-		DocumentType: input.DocumentType,
-		Header:       input.File,
-	})
+	created, err := s.documents.UploadAndPersist(ctx, input.UserID, input.DocumentType, input.File)
 	if err != nil {
 		resultErr = err
 		return UploadDocumentOutput{}, resultErr
 	}
+	createdDoc = *created
 
-	doc := model.Document{
-		DocumentID:       uuid.NewString(),
-		UserID:           input.UserID,
-		OriginalFilename: input.File.Filename,
-		StoragePath:      stored.StoragePath,
-		PublicURL:        stored.PublicURL,
-		MIMEType:         stored.MIMEType,
-		SizeBytes:        stored.SizeBytes,
-		DocumentType:     input.DocumentType,
-		UploadedAt:       time.Now().UTC(),
-	}
-
-	created, err := s.repo.CreateDocument(ctx, doc)
-	if err != nil {
-		resultErr = err
-		return UploadDocumentOutput{}, resultErr
-	}
-	createdDoc = created
-
-	return UploadDocumentOutput{Document: created}, resultErr
+	return UploadDocumentOutput{Document: *created}, resultErr
 }
 
 func (s *RecommendationService) CreateSubmission(ctx context.Context, input CreateSubmissionInput) (CreateSubmissionOutput, error) {
@@ -334,6 +343,17 @@ type documentUploadRequest struct {
 	header       *multipart.FileHeader
 }
 
+type preparedRecommendationSubmission struct {
+	submissionID         string
+	userID               string
+	mode                 model.RecommendationMode
+	preferences          dto.RecommendationPreferenceInput
+	transcriptDocumentID *string
+	cvDocumentID         *string
+	transcriptUpload     *documentUploadRequest
+	cvUpload             *documentUploadRequest
+}
+
 func (s *RecommendationService) processRecommendation(
 	ctx context.Context,
 	userID string,
@@ -342,34 +362,40 @@ func (s *RecommendationService) processRecommendation(
 	cvReq *documentUploadRequest,
 	preferences dto.RecommendationPreferenceInput,
 ) (CreateRecommendationWorkflowOutput, error) {
-	startedAt := time.Now()
-	var submissionIDForMetrics string
-	var resultCount int
-	var resultErr error
-	defer func() {
-		monitoring.TrackRecommendationRequest(
-			string(mode),
-			submissionIDForMetrics,
-			"global-match-ai",
-			resultCount,
-			0,
-			startedAt,
-			resultErr,
-		)
-	}()
-
 	if userID == "" {
-		resultErr = errs.ErrUnauthorized
-		return CreateRecommendationWorkflowOutput{}, resultErr
+		return CreateRecommendationWorkflowOutput{}, errs.ErrUnauthorized
 	}
 	if !s.hasAIClient {
-		resultErr = errs.ErrExternalService
-		return CreateRecommendationWorkflowOutput{}, resultErr
+		return CreateRecommendationWorkflowOutput{}, errs.ErrExternalService
 	}
 
+	prepared, err := s.prepareRecommendationSubmission(ctx, userID, mode, transcriptReq, cvReq, preferences)
+	if err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
+	}
+	if s.asyncEnabled {
+		if err := s.enqueueRecommendationJob(prepared); err != nil {
+			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
+			return CreateRecommendationWorkflowOutput{}, err
+		}
+		return CreateRecommendationWorkflowOutput{
+			SubmissionID: prepared.submissionID,
+			Status:       model.RecommendationStatusProcessing,
+		}, nil
+	}
+	return s.executeRecommendationPipeline(ctx, prepared)
+}
+
+func (s *RecommendationService) prepareRecommendationSubmission(
+	ctx context.Context,
+	userID string,
+	mode model.RecommendationMode,
+	transcriptReq *documentUploadRequest,
+	cvReq *documentUploadRequest,
+	preferences dto.RecommendationPreferenceInput,
+) (preparedRecommendationSubmission, error) {
 	now := time.Now().UTC()
 	submissionID := uuid.NewString()
-	submissionIDForMetrics = submissionID
 	submittedAt := now
 
 	var transcriptDoc *model.Document
@@ -377,17 +403,15 @@ func (s *RecommendationService) processRecommendation(
 	var err error
 
 	if transcriptReq != nil {
-		transcriptDoc, err = s.uploadAndPersistDocument(ctx, userID, transcriptReq.documentType, transcriptReq.header)
+		transcriptDoc, err = s.documents.UploadAndPersist(ctx, userID, transcriptReq.documentType, transcriptReq.header)
 		if err != nil {
-			resultErr = err
-			return CreateRecommendationWorkflowOutput{}, resultErr
+			return preparedRecommendationSubmission{}, err
 		}
 	}
 	if cvReq != nil {
-		cvDoc, err = s.uploadAndPersistDocument(ctx, userID, cvReq.documentType, cvReq.header)
+		cvDoc, err = s.documents.UploadAndPersist(ctx, userID, cvReq.documentType, cvReq.header)
 		if err != nil {
-			resultErr = err
-			return CreateRecommendationWorkflowOutput{}, resultErr
+			return preparedRecommendationSubmission{}, err
 		}
 	}
 
@@ -403,109 +427,112 @@ func (s *RecommendationService) processRecommendation(
 		SubmittedAt:          &submittedAt,
 		UpdatedAt:            now,
 	}
-
 	if _, err := s.repo.CreateSubmission(ctx, repository.CreateSubmissionParams{
 		Submission:  submission,
 		Preferences: legacyPrefs,
 	}); err != nil {
+		return preparedRecommendationSubmission{}, err
+	}
+
+	return preparedRecommendationSubmission{
+		submissionID:         submissionID,
+		userID:               userID,
+		mode:                 mode,
+		preferences:          preferences,
+		transcriptDocumentID: documentIDPtr(transcriptDoc),
+		cvDocumentID:         documentIDPtr(cvDoc),
+		transcriptUpload:     transcriptReq,
+		cvUpload:             cvReq,
+	}, nil
+}
+
+func (s *RecommendationService) executeRecommendationPipeline(
+	ctx context.Context,
+	prepared preparedRecommendationSubmission,
+) (CreateRecommendationWorkflowOutput, error) {
+	startedAt := time.Now()
+	var resultCount int
+	var resultErr error
+	defer func() {
+		monitoring.TrackRecommendationRequest(
+			string(prepared.mode),
+			prepared.submissionID,
+			"global-match-ai",
+			resultCount,
+			0,
+			startedAt,
+			resultErr,
+		)
+	}()
+
+	allowedCandidates, err := s.catalog.BuildAllowedCandidates(ctx, prepared.preferences)
+	if err != nil {
+		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 		resultErr = err
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
-	allowedCandidates, err := s.buildAllowedCandidates(ctx, preferences)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
-		resultErr = err
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	transcriptReq := prepared.transcriptUpload
+	cvReq := prepared.cvUpload
+	if s.asyncEnabled {
+		transcriptReq, cvReq, err = s.documents.BuildUploadRequestsFromStoredDocuments(ctx, prepared.submissionID, prepared.userID, prepared.transcriptDocumentID, prepared.cvDocumentID)
+		if err != nil {
+			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
+			resultErr = err
+			return CreateRecommendationWorkflowOutput{}, resultErr
+		}
 	}
 
-	aiResponse, err := s.callRecommendationAI(ctx, mode, transcriptReq, cvReq, preferences, allowedCandidates)
+	aiResponse, err := s.callRecommendationAI(ctx, prepared.mode, transcriptReq, cvReq, prepared.preferences, allowedCandidates)
 	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
+		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 		resultErr = fmt.Errorf("%w: %v", errs.ErrExternalService, err)
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
-	filteredResponse, err := s.filterRecommendationsToCatalog(ctx, aiResponse, preferences)
+	filteredResponse, err := s.catalog.FilterRecommendationsToCatalog(ctx, aiResponse, prepared.preferences)
 	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
+		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 		resultErr = err
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
-	filteredResponse, err = s.enrichScholarshipRecommendations(ctx, filteredResponse)
+	filteredResponse, err = s.scholarship.Enrich(ctx, filteredResponse)
 	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
+		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 		resultErr = err
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
+	now := time.Now().UTC()
 	resultSetID := uuid.NewString()
-	resultRows, err := mapAIResultsToRows(resultSetID, now, filteredResponse)
+	resultRows, err := s.resultMapper.Map(resultSetID, now, filteredResponse)
 	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
+		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 		resultErr = fmt.Errorf("map AI result: %w", err)
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 	resultCount = len(resultRows)
 
 	if len(resultRows) > 0 {
-		if _, err := s.repo.CreateResultSet(ctx, submissionID, now, resultRows); err != nil {
-			_ = s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusFailed)
+		if _, err := s.repo.CreateResultSet(ctx, prepared.submissionID, now, resultRows); err != nil {
+			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
 			resultErr = err
 			return CreateRecommendationWorkflowOutput{}, resultErr
 		}
 	}
 
-	if err := s.repo.UpdateSubmissionStatus(ctx, submissionID, userID, model.RecommendationStatusCompleted); err != nil {
+	if err := s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusCompleted); err != nil {
 		resultErr = err
 		return CreateRecommendationWorkflowOutput{}, resultErr
 	}
 
 	return CreateRecommendationWorkflowOutput{
-		SubmissionID: submissionID,
+		SubmissionID: prepared.submissionID,
 		Status:       model.RecommendationStatusCompleted,
 		ResultSetID:  resultSetID,
 		Result:       filteredResponse,
 	}, nil
-}
-
-func (s *RecommendationService) uploadAndPersistDocument(
-	ctx context.Context,
-	userID string,
-	documentType model.DocumentType,
-	header *multipart.FileHeader,
-) (*model.Document, error) {
-	if err := validateUploadHeader(header); err != nil {
-		return nil, err
-	}
-
-	stored, err := s.storage.Upload(ctx, UploadInput{
-		UserID:       userID,
-		DocumentType: documentType,
-		Header:       header,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	doc := model.Document{
-		DocumentID:       uuid.NewString(),
-		UserID:           userID,
-		OriginalFilename: header.Filename,
-		StoragePath:      stored.StoragePath,
-		PublicURL:        stored.PublicURL,
-		MIMEType:         stored.MIMEType,
-		SizeBytes:        stored.SizeBytes,
-		DocumentType:     documentType,
-		UploadedAt:       time.Now().UTC(),
-	}
-
-	created, err := s.repo.CreateDocument(ctx, doc)
-	if err != nil {
-		return nil, err
-	}
-	return &created, nil
 }
 
 func (s *RecommendationService) callRecommendationAI(
@@ -561,39 +588,6 @@ func (s *RecommendationService) callRecommendationAI(
 		depErr = errs.ErrInvalidInput
 		return nil, depErr
 	}
-}
-
-func (s *RecommendationService) buildAllowedCandidates(
-	ctx context.Context,
-	preferences dto.RecommendationPreferenceInput,
-) ([]dto.AIAllowedCandidate, error) {
-	countryCodes, err := s.repo.ListRecommendationCountryCodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	preferredCountryCodes := matchPreferredCountryCodes(preferences.Countries, countryCodes)
-	candidates, err := s.repo.FindRecommendationAllowedCandidates(ctx, preferredCountryCodes, recommendationAllowedCandidateLimit)
-	if err != nil {
-		return nil, err
-	}
-
-	allowedCandidates := make([]dto.AIAllowedCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if strings.TrimSpace(candidate.ProgramID) == "" {
-			continue
-		}
-		allowedCandidates = append(allowedCandidates, dto.AIAllowedCandidate{
-			ProgramID:             candidate.ProgramID,
-			ProgramName:           candidate.ProgramName,
-			UniversityName:        candidate.UniversityName,
-			Country:               countryCodeDisplayName(candidate.CountryCode),
-			OfficialProgramURL:    strings.TrimSpace(candidate.OfficialProgramURL),
-			OfficialUniversityURL: strings.TrimSpace(candidate.OfficialUniversityURL),
-		})
-	}
-
-	return allowedCandidates, nil
 }
 
 func (s *RecommendationService) reuseTranscriptRecommendation(
@@ -728,148 +722,6 @@ func submissionDetailToAIResponse(detail repository.SubmissionDetail) *dto.Globa
 	}
 }
 
-func mapAIResultsToRows(
-	resultSetID string,
-	now time.Time,
-	resp *dto.GlobalMatchAIRecommendationResponse,
-) ([]model.RecommendationResult, error) {
-	if resp == nil {
-		return nil, errs.ErrInvalidInput
-	}
-
-	rows := make([]model.RecommendationResult, 0, len(resp.TopRecommendations))
-	for _, item := range resp.TopRecommendations {
-		scoreBreakdownJSON, err := json.Marshal(item.ScoreBreakdown)
-		if err != nil {
-			return nil, err
-		}
-		preferenceReasoningJSON, err := json.Marshal(item.PreferenceReasoning)
-		if err != nil {
-			return nil, err
-		}
-		matchEvidenceJSON, err := json.Marshal(item.MatchEvidence)
-		if err != nil {
-			return nil, err
-		}
-		scholarshipJSON, err := json.Marshal(item.ScholarshipRecommendations)
-		if err != nil {
-			return nil, err
-		}
-		prosJSON, err := json.Marshal(item.Pros)
-		if err != nil {
-			return nil, err
-		}
-		consJSON, err := json.Marshal(item.Cons)
-		if err != nil {
-			return nil, err
-		}
-		rawJSON, err := json.Marshal(item)
-		if err != nil {
-			return nil, err
-		}
-
-		rows = append(rows, model.RecommendationResult{
-			RecResultID:                    uuid.NewString(),
-			ResultSetID:                    resultSetID,
-			ProgramID:                      item.ProgramID,
-			RankNo:                         item.Rank,
-			UniversityName:                 item.UniversityName,
-			ProgramName:                    item.ProgramName,
-			Country:                        item.Country,
-			FitScore:                       item.FitScore,
-			AdmissionChanceScore:           item.AdmissionChanceScore,
-			OverallRecommendationScore:     item.OverallRecommendationScore,
-			FitLevel:                       item.FitLevel,
-			AdmissionDifficulty:            item.AdmissionDifficulty,
-			ScoreBreakdownJSON:             string(scoreBreakdownJSON),
-			Overview:                       item.Overview,
-			WhyThisUniversity:              item.WhyThisUniversity,
-			WhyThisProgram:                 item.WhyThisProgram,
-			PreferenceReasoningJSON:        string(preferenceReasoningJSON),
-			MatchEvidenceJSON:              string(matchEvidenceJSON),
-			ScholarshipRecommendationsJSON: string(scholarshipJSON),
-			ReasonSummary:                  resp.SelectionReasoning,
-			ProsJSON:                       string(prosJSON),
-			ConsJSON:                       string(consJSON),
-			RawRecommendationJSON:          string(rawJSON),
-			CreatedAt:                      now,
-		})
-	}
-
-	return rows, nil
-}
-
-func (s *RecommendationService) filterRecommendationsToCatalog(
-	ctx context.Context,
-	resp *dto.GlobalMatchAIRecommendationResponse,
-	preferences dto.RecommendationPreferenceInput,
-) (*dto.GlobalMatchAIRecommendationResponse, error) {
-	if resp == nil {
-		return nil, errs.ErrInvalidInput
-	}
-
-	lookups := make([]repository.RecommendationProgramLookup, 0, len(resp.TopRecommendations))
-	for _, item := range resp.TopRecommendations {
-		if item.ProgramID != nil && strings.TrimSpace(*item.ProgramID) != "" {
-			continue
-		}
-		lookups = append(lookups, repository.RecommendationProgramLookup{
-			UniversityName: item.UniversityName,
-			ProgramName:    item.ProgramName,
-		})
-	}
-
-	matchedProgramIDs := make(map[repository.RecommendationProgramLookup]string)
-	if len(lookups) > 0 {
-		matches, err := s.repo.FindMatchingPrograms(ctx, lookups)
-		if err != nil {
-			return nil, err
-		}
-
-		matchedProgramIDs = make(map[repository.RecommendationProgramLookup]string, len(matches))
-		for _, match := range matches {
-			key := repository.RecommendationProgramLookup{
-				UniversityName: normalizeRecommendationCatalogValue(match.UniversityName),
-				ProgramName:    normalizeRecommendationCatalogValue(match.ProgramName),
-			}
-			matchedProgramIDs[key] = match.ProgramID
-		}
-	}
-
-	filtered := *resp
-	filtered.TopRecommendations = make([]dto.GlobalMatchAITopRecommendationResponse, 0, len(resp.TopRecommendations))
-	for _, item := range resp.TopRecommendations {
-		if item.ProgramID != nil && strings.TrimSpace(*item.ProgramID) != "" {
-			filtered.TopRecommendations = append(filtered.TopRecommendations, item)
-			continue
-		}
-
-		key := repository.RecommendationProgramLookup{
-			UniversityName: normalizeRecommendationCatalogValue(item.UniversityName),
-			ProgramName:    normalizeRecommendationCatalogValue(item.ProgramName),
-		}
-		programID, ok := matchedProgramIDs[key]
-		if !ok {
-			continue
-		}
-
-		cloned := item
-		cloned.ProgramID = &programID
-		filtered.TopRecommendations = append(filtered.TopRecommendations, cloned)
-	}
-
-	if len(filtered.TopRecommendations) == 0 {
-		return nil, errs.ErrExternalService
-	}
-
-	filtered.TopRecommendations = prioritizeRecommendations(filtered.TopRecommendations, preferences.Countries)
-	for idx := range filtered.TopRecommendations {
-		filtered.TopRecommendations[idx].Rank = idx + 1
-	}
-
-	return &filtered, nil
-}
-
 func prioritizeRecommendations(
 	recommendations []dto.GlobalMatchAITopRecommendationResponse,
 	preferredCountries []string,
@@ -920,106 +772,67 @@ func normalizeRecommendationCatalogValue(value string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(strings.ToLower(value))), " ")
 }
 
-func (s *RecommendationService) enrichScholarshipRecommendations(
-	ctx context.Context,
-	resp *dto.GlobalMatchAIRecommendationResponse,
-) (*dto.GlobalMatchAIRecommendationResponse, error) {
-	if resp == nil {
-		return nil, errs.ErrInvalidInput
-	}
-
-	programIDs := make([]string, 0, len(resp.TopRecommendations))
-	seenProgramIDs := make(map[string]struct{}, len(resp.TopRecommendations))
-	for _, item := range resp.TopRecommendations {
-		if item.ProgramID == nil || strings.TrimSpace(*item.ProgramID) == "" {
-			continue
-		}
-		if _, ok := seenProgramIDs[*item.ProgramID]; ok {
-			continue
-		}
-		seenProgramIDs[*item.ProgramID] = struct{}{}
-		programIDs = append(programIDs, *item.ProgramID)
-	}
-	if len(programIDs) == 0 {
-		return resp, nil
-	}
-
-	matches, err := s.repo.FindScholarshipMatches(ctx, programIDs)
-	if err != nil {
-		return nil, err
-	}
-
-	type scholarshipLink struct {
-		fundingID   string
-		admissionID string
-	}
-	type scholarshipMatchAggregate struct {
-		link          scholarshipLink
-		fundingIDs    map[string]struct{}
-		admissionSeen map[string]struct{}
-	}
-	matchIndex := make(map[string]*scholarshipMatchAggregate, len(matches))
-	for _, match := range matches {
-		key := scholarshipMatchKey(match.ProgramID, match.ScholarshipName)
-		aggregate, ok := matchIndex[key]
-		if !ok {
-			matchIndex[key] = &scholarshipMatchAggregate{
-				link: scholarshipLink{
-					fundingID:   match.FundingID,
-					admissionID: match.AdmissionID,
-				},
-				fundingIDs: map[string]struct{}{
-					match.FundingID: {},
-				},
-				admissionSeen: map[string]struct{}{},
-			}
-			if strings.TrimSpace(match.AdmissionID) != "" {
-				matchIndex[key].admissionSeen[match.AdmissionID] = struct{}{}
-			}
-			continue
-		}
-		if strings.TrimSpace(match.FundingID) != "" {
-			aggregate.fundingIDs[match.FundingID] = struct{}{}
-		}
-		if strings.TrimSpace(aggregate.link.admissionID) == "" && strings.TrimSpace(match.AdmissionID) != "" {
-			aggregate.link.admissionID = match.AdmissionID
-		}
-		if strings.TrimSpace(match.AdmissionID) != "" {
-			aggregate.admissionSeen[match.AdmissionID] = struct{}{}
-		}
-	}
-
-	clone := *resp
-	clone.TopRecommendations = make([]dto.GlobalMatchAITopRecommendationResponse, 0, len(resp.TopRecommendations))
-	for _, item := range resp.TopRecommendations {
-		copied := item
-		copied.ScholarshipRecommendations = append([]dto.GlobalMatchAIScholarshipRecommendationResponse(nil), item.ScholarshipRecommendations...)
-		if copied.ProgramID != nil && strings.TrimSpace(*copied.ProgramID) != "" {
-			for idx := range copied.ScholarshipRecommendations {
-				key := scholarshipMatchKey(*copied.ProgramID, copied.ScholarshipRecommendations[idx].ScholarshipName)
-				aggregate, ok := matchIndex[key]
-				if !ok || len(aggregate.fundingIDs) != 1 {
-					continue
-				}
-				copied.ScholarshipRecommendations[idx].FundingID = optionalStringPtr(aggregate.link.fundingID)
-				copied.ScholarshipRecommendations[idx].AdmissionID = optionalStringPtr(aggregate.link.admissionID)
-			}
-		}
-		clone.TopRecommendations = append(clone.TopRecommendations, copied)
-	}
-
-	return &clone, nil
-}
-
-func scholarshipMatchKey(programID, scholarshipName string) string {
-	return strings.TrimSpace(programID) + "\x00" + normalizeRecommendationCatalogValue(scholarshipName)
-}
-
 func optionalStringPtr(value string) *string {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
 	return &value
+}
+
+func (s *RecommendationService) startRecommendationWorkers(workerCount int) {
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	queueSize := 64
+	s.jobQueue = make(chan recommendationAsyncJob, queueSize)
+	for i := 0; i < workerCount; i++ {
+		go s.runRecommendationWorker()
+	}
+}
+
+func (s *RecommendationService) enqueueRecommendationJob(prepared preparedRecommendationSubmission) error {
+	if s.jobQueue == nil {
+		return errs.ErrExternalService
+	}
+	job := recommendationAsyncJob{
+		submissionID:       prepared.submissionID,
+		userID:             prepared.userID,
+		mode:               prepared.mode,
+		preferences:        prepared.preferences,
+		transcriptDocument: prepared.transcriptDocumentID,
+		cvDocument:         prepared.cvDocumentID,
+		attempt:            0,
+	}
+
+	select {
+	case s.jobQueue <- job:
+		return nil
+	default:
+		return errs.ErrExternalService
+	}
+}
+
+func (s *RecommendationService) runRecommendationWorker() {
+	for job := range s.jobQueue {
+		prepared := preparedRecommendationSubmission{
+			submissionID:         job.submissionID,
+			userID:               job.userID,
+			mode:                 job.mode,
+			preferences:          job.preferences,
+			transcriptDocumentID: job.transcriptDocument,
+			cvDocumentID:         job.cvDocument,
+		}
+		if _, err := s.executeRecommendationPipeline(context.Background(), prepared); err != nil {
+			if job.attempt < 2 {
+				job.attempt++
+				time.Sleep(time.Duration(job.attempt) * time.Second)
+				select {
+				case s.jobQueue <- job:
+				default:
+				}
+			}
+		}
+	}
 }
 
 func matchPreferredCountryCodes(preferredCountries []string, countryCodes []string) []string {
