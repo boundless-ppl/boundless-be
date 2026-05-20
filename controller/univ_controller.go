@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"boundless-be/dto"
@@ -49,6 +50,7 @@ func (c *UniversityController) Create(ctx *gin.Context) {
 			return
 		}
 
+		log.Printf("CreateUniversity internal error: %v", err)
 		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error: "internal server error",
 		})
@@ -62,6 +64,7 @@ func (c *UniversityController) GetAll(ctx *gin.Context) {
 	result, err := c.service.GetAllUniversities(ctx.Request.Context())
 
 	if err != nil {
+		log.Printf("GetAllUniversities internal error: %v", err)
 		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error: "internal server error",
 		})
@@ -96,6 +99,7 @@ func (c *UniversityController) GetByID(ctx *gin.Context) {
 			return
 		}
 
+		log.Printf("GetUniversityByID internal error id=%s: %v", id, err)
 		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error: "internal server error",
 		})
@@ -130,6 +134,12 @@ func (c *UniversityController) Update(ctx *gin.Context) {
 			return
 		}
 
+		if errors.Is(err, errs.ErrInvalidInput) {
+			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
+			return
+		}
+
+		log.Printf("UpdateUniversity internal error id=%s: %v", id, err)
 		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error: "internal server error",
 		})
@@ -158,6 +168,7 @@ func (c *UniversityController) Delete(ctx *gin.Context) {
 			return
 		}
 
+		log.Printf("DeleteUniversity internal error id=%s: %v", id, err)
 		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
 			Error: "internal server error",
 		})

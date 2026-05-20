@@ -31,7 +31,7 @@ type tableMeta struct {
 }
 
 func discoverTables(dbConn *sql.DB) ([]tableMeta, error) {
-	ctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 5*time.Second)
+	ctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 30*time.Second)
 	defer cancel()
 
 	rows, err := dbConn.QueryContext(ctx, `
@@ -78,18 +78,18 @@ func discoverColumns(ctx stdcontext.Context, dbConn *sql.DB, tableName string) (
 			c.data_type,
 			c.udt_name,
 			c.is_nullable = 'YES' AS is_nullable,
-			EXISTS (
-				SELECT 1
-				FROM information_schema.table_constraints tc
-				JOIN information_schema.key_column_usage kcu
-					ON tc.constraint_name = kcu.constraint_name
-					AND tc.table_schema = kcu.table_schema
-				WHERE tc.table_schema = 'public'
-					AND tc.table_name = c.table_name
-					AND tc.constraint_type = 'PRIMARY KEY'
-					AND kcu.column_name = c.column_name
-				) AS is_primary
+			pk.column_name IS NOT NULL AS is_primary
 		FROM information_schema.columns c
+		LEFT JOIN (
+			SELECT kcu.column_name
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+				ON tc.constraint_name = kcu.constraint_name
+				AND tc.table_schema = kcu.table_schema
+			WHERE tc.table_schema = 'public'
+			  AND tc.table_name = $1
+			  AND tc.constraint_type = 'PRIMARY KEY'
+		) pk ON pk.column_name = c.column_name
 		WHERE c.table_schema = 'public'
 		  AND c.table_name = $1
 		ORDER BY c.ordinal_position

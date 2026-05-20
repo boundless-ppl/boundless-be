@@ -79,7 +79,7 @@ func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 
 	result, err := c.paymentService.CreatePayment(ctx.Request.Context(), userID.(string), req.SubscriptionID)
 	if err != nil {
-		log.Printf("CreatePayment error: %v", err)
+		log.Printf("CreatePayment internal error userID=%s: %v", userID.(string), err)
 		writeError(ctx, err)
 		return
 	}

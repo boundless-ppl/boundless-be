@@ -21,12 +21,25 @@ func NewUniversityService(repo repository.UniversityRepository) *UniversityServi
 	}
 }
 
+func isValidUniversityType(tipe string) bool {
+	switch tipe {
+	case string(model.NATIONAL), string(model.PUBLIC), string(model.PRIVATE):
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *UniversityService) CreateUniversity(ctx context.Context, req dto.CreateUniversityRequest) (model.University, error) {
 	if req.Nama == "" ||
 		req.Kota == "" ||
 		req.Tipe == "" ||
 		req.Deskripsi == "" ||
 		req.Website == "" {
+		return model.University{}, errs.ErrInvalidInput
+	}
+
+	if !isValidUniversityType(req.Tipe) {
 		return model.University{}, errs.ErrInvalidInput
 	}
 
@@ -49,12 +62,7 @@ func (s *UniversityService) GetAllUniversities(ctx context.Context) ([]model.Uni
 }
 
 func (s *UniversityService) GetUniversityByID(ctx context.Context, id string) (model.University, error) {
-	data, err := s.universityRepo.FindByID(ctx, id)
-	if err != nil {
-		return model.University{}, err
-	}
-
-	return data, nil
+	return s.universityRepo.FindByID(ctx, id)
 }
 
 func (s *UniversityService) UpdateUniversity(ctx context.Context, id string, req dto.UpdateUniversityRequest) (model.University, error) {
@@ -76,6 +84,9 @@ func (s *UniversityService) UpdateUniversity(ctx context.Context, id string, req
 	}
 
 	if req.Tipe != "" {
+		if !isValidUniversityType(req.Tipe) {
+			return model.University{}, errs.ErrInvalidInput
+		}
 		existing.Tipe = model.UniversityType(req.Tipe)
 	}
 
@@ -95,10 +106,5 @@ func (s *UniversityService) UpdateUniversity(ctx context.Context, id string, req
 }
 
 func (s *UniversityService) DeleteUniversity(ctx context.Context, id string) error {
-	_, err := s.universityRepo.FindByID(ctx, id)
-	if err != nil {
-		return err
-	}
-
 	return s.universityRepo.Delete(ctx, id)
 }

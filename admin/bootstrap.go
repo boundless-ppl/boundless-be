@@ -22,6 +22,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var runAdminEngine = func(eng *engine.Engine, router *gin.Engine, cfg *config.Config, appDB *sql.DB, generators table.GeneratorList) error {
+	return eng.AddConfig(cfg).
+		AddAuthService(appLoginProcessor(appDB)).
+		AddGenerators(generators).
+		Use(router)
+}
+
+var setupAdminEngine = func(router *gin.Engine, cfg *config.Config, appDB *sql.DB, generators table.GeneratorList) (*engine.Engine, error) {
+	eng := engine.Default()
+	if err := runAdminEngine(eng, router, cfg, appDB, generators); err != nil {
+		return nil, err
+	}
+	return eng, nil
+}
+
 func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc PaymentPanelServicer) (*engine.Engine, error) {
 	if appDB == nil {
 		return nil, fmt.Errorf("database connection is required")
@@ -67,6 +82,14 @@ func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc Pay
 		return nil, err
 	}
 
+	router.Use(func(ctx *gin.Context) {
+		p := ctx.Request.URL.Path
+		if p == "/"+urlPrefix || strings.HasPrefix(p, "/"+urlPrefix+"/") {
+			applyAdminSecurityHeaders(ctx)
+		}
+		ctx.Next()
+	})
+
 	h := newPaymentPanelHandler(paymentSvc, func(ctx *gin.Context) (string, bool) {
 		return resolveGoAdminAppUserID(ctx, appDB)
 	})
@@ -99,7 +122,6 @@ func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc Pay
 		ctx.Redirect(302, "/"+urlPrefix+indexURL)
 	})
 
-	eng := engine.Default()
 	cfg := config.Config{
 		Env: config.EnvLocal,
 		Databases: config.DatabaseList{
@@ -120,10 +142,8 @@ func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc Pay
 		AccessAssetsLogOff: true,
 	}
 
-	if err := eng.AddConfig(&cfg).
-		AddAuthService(appLoginProcessor(appDB)).
-		AddGenerators(generators).
-		Use(router); err != nil {
+	eng, err := setupAdminEngine(router, &cfg, appDB, generators)
+	if err != nil {
 		return nil, err
 	}
 

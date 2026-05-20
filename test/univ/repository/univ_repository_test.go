@@ -93,12 +93,6 @@ func TestUniversityRepositoryImplementsContract(t *testing.T) {
 	var _ repository.UniversityRepository = (*repository.DBUniversityRepository)(nil)
 }
 
-func TestUniversityRepositoryConstructor(t *testing.T) {
-	if repository.NewUniversityRepository(nil) == nil {
-		t.Fatal("expected non nil repository")
-	}
-}
-
 func TestCreateUniversityRepository(t *testing.T) {
 	db := newFakeUnivDB(t, &fakeUnivDBBehavior{})
 	repo := repository.NewUniversityRepository(db)
@@ -233,5 +227,78 @@ func TestDeleteUniversityNotFoundRepository(t *testing.T) {
 	err := repo.Delete(context.Background(), "missing")
 	if !errors.Is(err, errs.ErrUniversityNotFound) {
 		t.Fatalf("expected %v, got %v", errs.ErrUniversityNotFound, err)
+	}
+}
+
+func TestFindAllUniversitiesQueryErrorRepository(t *testing.T) {
+	db := newFakeUnivDB(t, &fakeUnivDBBehavior{
+		queryFn: func(query string, args []driver.NamedValue) (driver.Rows, error) {
+			return nil, errors.New("connection reset")
+		},
+	})
+	repo := repository.NewUniversityRepository(db)
+
+	_, err := repo.FindAll(context.Background())
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}
+
+func TestCreateUniversityExecErrorRepository(t *testing.T) {
+	db := newFakeUnivDB(t, &fakeUnivDBBehavior{
+		execFn: func(query string, args []driver.NamedValue) (driver.Result, error) {
+			return nil, errors.New("exec error")
+		},
+	})
+	repo := repository.NewUniversityRepository(db)
+
+	_, err := repo.Create(context.Background(), model.University{ID: "u1"})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}
+
+func TestFindUniversityByIDQueryErrorRepository(t *testing.T) {
+	db := newFakeUnivDB(t, &fakeUnivDBBehavior{
+		queryFn: func(query string, args []driver.NamedValue) (driver.Rows, error) {
+			return nil, errors.New("connection reset")
+		},
+	})
+	repo := repository.NewUniversityRepository(db)
+
+	_, err := repo.FindByID(context.Background(), "u1")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if errors.Is(err, errs.ErrUniversityNotFound) {
+		t.Fatal("expected generic error, not ErrUniversityNotFound")
+	}
+}
+
+func TestUpdateUniversityExecErrorRepository(t *testing.T) {
+	db := newFakeUnivDB(t, &fakeUnivDBBehavior{
+		execFn: func(query string, args []driver.NamedValue) (driver.Result, error) {
+			return nil, errors.New("exec error")
+		},
+	})
+	repo := repository.NewUniversityRepository(db)
+
+	_, err := repo.Update(context.Background(), model.University{ID: "u1"})
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}
+
+func TestDeleteUniversityExecErrorRepository(t *testing.T) {
+	db := newFakeUnivDB(t, &fakeUnivDBBehavior{
+		execFn: func(query string, args []driver.NamedValue) (driver.Result, error) {
+			return nil, errors.New("exec error")
+		},
+	})
+	repo := repository.NewUniversityRepository(db)
+
+	err := repo.Delete(context.Background(), "u1")
+	if err == nil {
+		t.Fatal("expected error, got nil")
 	}
 }

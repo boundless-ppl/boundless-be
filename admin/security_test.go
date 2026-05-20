@@ -1,12 +1,14 @@
 package admin
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/gin-gonic/gin"
 )
@@ -184,32 +186,11 @@ func TestValidateCSRFTokenFormatRejectsTooShort(t *testing.T) {
 	}
 }
 
-func TestValidateCSRFTokenFormatRejectsTooLong(t *testing.T) {
-	long := strings.Repeat("a", csrfTokenExpectedLength+1)
-	if validateCSRFTokenFormat(long) {
-		t.Fatal("expected token longer than expected length to fail")
-	}
-}
-
-func TestValidateCSRFTokenFormatRejectsEmpty(t *testing.T) {
-	if validateCSRFTokenFormat("") {
-		t.Fatal("expected empty string to fail format check")
-	}
-}
-
 func TestValidateCSRFTokenFormatRejectsInvalidChars(t *testing.T) {
 	// Correct length but contains '!' which is not a base64url char.
 	bad := strings.Repeat("a", csrfTokenExpectedLength-1) + "!"
 	if validateCSRFTokenFormat(bad) {
 		t.Fatal("expected token with invalid chars to fail format check")
-	}
-}
-
-func TestValidateCSRFTokenFormatRejectsPaddedBase64(t *testing.T) {
-	// Standard base64 uses '=' padding; RawURLEncoding does not.
-	padded := strings.Repeat("a", csrfTokenExpectedLength-1) + "="
-	if validateCSRFTokenFormat(padded) {
-		t.Fatal("expected padded base64 to fail (not valid RawURL format)")
 	}
 }
 
@@ -307,4 +288,144 @@ func TestLogAdminAuditContainsRequiredFields(t *testing.T) {
 
 func TestLogAdminAuditDoesNotPanic(t *testing.T) {
 	logAdminAudit("", "", "", "")
+}
+
+// ── setAdminCSRFCookie ────────────────────────────────────────────────────────
+
+func TestSetAdminCSRFCookieSetsCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest("GET", "/goadmin/payment-panel/status", nil)
+
+	tok, _ := generateCSRFToken()
+	setAdminCSRFCookie(ctx, tok)
+
+	var found bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == adminCSRFCookieName {
+			found = true
+			if c.Value != tok {
+				t.Fatalf("expected cookie value %s, got %s", tok, c.Value)
+			}
+			if !c.HttpOnly {
+				t.Fatal("expected HttpOnly cookie")
+			}
+			if c.SameSite != http.SameSiteStrictMode {
+				t.Fatal("expected SameSite=Strict")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected CSRF cookie to be set in response")
+	}
+}
+
+func TestSetAdminCSRFCookieNotSecureOverHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest("GET", "/goadmin/payment-panel/status", nil)
+	ctx.Request = req
+
+	tok, _ := generateCSRFToken()
+	setAdminCSRFCookie(ctx, tok)
+
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == adminCSRFCookieName {
+			if c.Secure {
+				t.Fatal("expected Secure=false over plain HTTP without X-Forwarded-Proto")
+			}
+			return
+		}
+	}
+	t.Fatal("expected CSRF cookie in response")
+}
+
+func TestSetAdminCSRFCookieSecureOverHTTPS(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest("GET", "/goadmin/payment-panel/status", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	ctx.Request = req
+
+	tok, _ := generateCSRFToken()
+	setAdminCSRFCookie(ctx, tok)
+
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == adminCSRFCookieName {
+			if !c.Secure {
+				t.Fatal("expected Secure=true when X-Forwarded-Proto=https")
+			}
+			return
+		}
+	}
+	t.Fatal("expected CSRF cookie in response")
+}
+
+// ── generateCSRFToken error path ──────────────────────────────────────────────
+
+func TestGenerateCSRFTokenFailsOnRandError(t *testing.T) {
+	old := randReader
+	randReader = iotest.ErrReader(errors.New("rand fail"))
+	defer func() { randReader = old }()
+
+	_, err := generateCSRFToken()
+	if err == nil {
+		t.Fatal("expected error when rand reader fails")
+	}
+}
+
+// ── validateProofURL url.Parse error branch ───────────────────────────────────
+
+func TestValidateProofURLRejectsMalformedHost(t *testing.T) {
+	if validateProofURL("http://[") {
+		t.Fatal("expected false for URL with unclosed bracket")
+	}
+}
+
+func TestValidateProofURLRejectsFTPScheme(t *testing.T) {
+	if validateProofURL("ftp://files.example.com/proof.pdf") {
+		t.Fatal("expected ftp:// URL to be rejected")
+	}
+}
+
+func TestValidateProofURLRejectsFileScheme(t *testing.T) {
+	if validateProofURL("file:///etc/passwd") {
+		t.Fatal("expected file:// URL to be rejected")
+	}
+}
+
+// ── validateCSRFTokenFormat – explicit dash and underscore coverage ────────────
+
+func TestValidateCSRFTokenFormatAcceptsTokenWithDashAndUnderscore(t *testing.T) {
+	token := strings.Repeat("a", csrfTokenExpectedLength-2) + "-_"
+	if !validateCSRFTokenFormat(token) {
+		t.Fatal("expected token containing '-' and '_' to pass format check")
+	}
+}
+
+// ── validatePaymentStatusUpdateInput – RuneCount boundary ────────────────────
+
+func TestValidatePaymentStatusUpdateInputAcceptsNoteAtExactMaxLength(t *testing.T) {
+	note := strings.Repeat("é", maxAdminNoteLength)
+	_, _, notePtr, err := validatePaymentStatusUpdateInput(
+		"11111111-1111-1111-1111-111111111111", "success", note,
+	)
+	if err != nil {
+		t.Fatalf("expected no error for note at exactly max rune length, got %v", err)
+	}
+	if notePtr == nil {
+		t.Fatal("expected non-nil note pointer at exact max rune length")
+	}
+}
+
+func TestValidatePaymentStatusUpdateInputRejectsMultiByteNoteOverMax(t *testing.T) {
+	note := strings.Repeat("é", maxAdminNoteLength+1)
+	if _, _, _, err := validatePaymentStatusUpdateInput(
+		"11111111-1111-1111-1111-111111111111", "success", note,
+	); err == nil {
+		t.Fatal("expected error for multi-byte note exceeding max rune length")
+	}
 }

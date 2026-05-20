@@ -20,10 +20,15 @@ type PaymentPanelServicer interface {
 type paymentPanelHandler struct {
 	svc           PaymentPanelServicer
 	resolveUserID func(*gin.Context) (string, bool)
+	tmpl          *htmltemplate.Template
 }
 
 func newPaymentPanelHandler(svc PaymentPanelServicer, resolveUserID func(*gin.Context) (string, bool)) *paymentPanelHandler {
-	return &paymentPanelHandler{svc: svc, resolveUserID: resolveUserID}
+	return &paymentPanelHandler{
+		svc:           svc,
+		resolveUserID: resolveUserID,
+		tmpl:          htmltemplate.Must(htmltemplate.New("payment_status_panel").Parse(paymentStatusPanelTemplate)),
+	}
 }
 
 func (h *paymentPanelHandler) handleStatusPanel(ctx *gin.Context) {
@@ -61,8 +66,7 @@ func (h *paymentPanelHandler) handleStatusPanel(ctx *gin.Context) {
 		CSRF:   csrfToken,
 	}
 
-	tmpl := htmltemplate.Must(htmltemplate.New("payment_status_panel").Parse(paymentStatusPanelTemplate))
-	if err := tmpl.Execute(ctx.Writer, pageData); err != nil {
+	if err := h.tmpl.Execute(ctx.Writer, pageData); err != nil {
 		log.Printf("admin payment panel render failed: %v", err)
 	}
 }
