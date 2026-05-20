@@ -82,6 +82,14 @@ func Setup(router *gin.Engine, databaseURL string, appDB *sql.DB, paymentSvc Pay
 		return nil, err
 	}
 
+	router.Use(func(ctx *gin.Context) {
+		p := ctx.Request.URL.Path
+		if p == "/"+urlPrefix || strings.HasPrefix(p, "/"+urlPrefix+"/") {
+			applyAdminSecurityHeaders(ctx)
+		}
+		ctx.Next()
+	})
+
 	h := newPaymentPanelHandler(paymentSvc, func(ctx *gin.Context) (string, bool) {
 		return resolveGoAdminAppUserID(ctx, appDB)
 	})

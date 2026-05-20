@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -271,7 +272,7 @@ func TestUpdateUniversityInvalidIDController(t *testing.T) {
 
 func TestUpdateUniversityNotFoundController(t *testing.T) {
 	id := uuid.NewString()
-	repo := &fakeUniversityRepository{updateErr: errs.ErrUniversityNotFound}
+	repo := &fakeUniversityRepository{findByIDErr: errs.ErrUniversityNotFound}
 	router := setupRouter(repo)
 
 	req := httptest.NewRequest(http.MethodPatch, "/universities/"+id, bytes.NewBufferString(`{"nama":"Updated"}`))
@@ -300,11 +301,7 @@ func TestDeleteUniversityInvalidIDController(t *testing.T) {
 func TestDeleteUniversitySuccessController(t *testing.T) {
 	id := uuid.NewString()
 
-	repo := &fakeUniversityRepository{
-		findByIDResult: model.University{
-			ID: id,
-		},
-	}
+	repo := &fakeUniversityRepository{}
 
 	router := setupRouter(repo)
 
@@ -322,7 +319,7 @@ func TestDeleteUniversityNotFoundController(t *testing.T) {
 	id := uuid.NewString()
 
 	repo := &fakeUniversityRepository{
-		findByIDErr: errs.ErrUniversityNotFound,
+		deleteErr: errs.ErrUniversityNotFound,
 	}
 
 	router := setupRouter(repo)
@@ -334,5 +331,138 @@ func TestDeleteUniversityNotFoundController(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected %d got %d", http.StatusNotFound, rec.Code)
+	}
+}
+
+func TestCreateUniversityErrInvalidInputController(t *testing.T) {
+	repo := &fakeUniversityRepository{}
+	router := setupRouter(repo)
+
+	body, _ := json.Marshal(dto.CreateUniversityRequest{
+		NegaraID: "INA",
+		Nama:     "ITB",
+		Kota:     "Bandung",
+		Tipe:     string(model.NATIONAL),
+		Website:  "https://itb.ac.id",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/universities", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestCreateUniversityInternalServerErrorController(t *testing.T) {
+	repo := &fakeUniversityRepository{createErr: errors.New("db timeout")}
+	router := setupRouter(repo)
+
+	body, _ := json.Marshal(dto.CreateUniversityRequest{
+		NegaraID:  "INA",
+		Nama:      "ITB",
+		Kota:      "Bandung",
+		Tipe:      string(model.NATIONAL),
+		Deskripsi: "Institut Teknologi Bandung",
+		Website:   "https://itb.ac.id",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/universities", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+func TestGetAllUniversitiesInternalServerErrorController(t *testing.T) {
+	repo := &fakeUniversityRepository{findAllErr: errors.New("db timeout")}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/universities", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+func TestGetUniversityByIDInternalServerErrorController(t *testing.T) {
+	id := uuid.NewString()
+	repo := &fakeUniversityRepository{findByIDErr: errors.New("db timeout")}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/universities/"+id, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+func TestUpdateUniversityInvalidBodyController(t *testing.T) {
+	id := uuid.NewString()
+	repo := &fakeUniversityRepository{}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodPatch, "/universities/"+id, bytes.NewBufferString("{invalid"))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestUpdateUniversityInvalidTipeController(t *testing.T) {
+	id := uuid.NewString()
+	repo := &fakeUniversityRepository{
+		findByIDResult: model.University{ID: id, Tipe: model.NATIONAL},
+	}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodPatch, "/universities/"+id, bytes.NewBufferString(`{"tipe":"INVALID"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+func TestUpdateUniversityInternalServerErrorController(t *testing.T) {
+	id := uuid.NewString()
+	repo := &fakeUniversityRepository{findByIDErr: errors.New("db timeout")}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodPatch, "/universities/"+id, bytes.NewBufferString(`{"nama":"Updated"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+func TestDeleteUniversityInternalServerErrorController(t *testing.T) {
+	id := uuid.NewString()
+	repo := &fakeUniversityRepository{deleteErr: errors.New("db timeout")}
+	router := setupRouter(repo)
+
+	req := httptest.NewRequest(http.MethodDelete, "/universities/"+id, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d got %d", http.StatusInternalServerError, rec.Code)
 	}
 }
