@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 )
 
 const reviewRequirementPath = "/dream-tracker/requirements/review"
+const dreamTrackerSummaryCacheTTL = 60 * time.Second
 
 type CreateDreamTrackerInput struct {
 	UserID            string
@@ -246,6 +248,7 @@ func (s *DreamTrackerService) CreateDreamTracker(ctx context.Context, input Crea
 	if err != nil {
 		return CreateDreamTrackerOutput{}, err
 	}
+	s.refreshDreamTrackerDashboardSummary(ctx, input.UserID)
 
 	return CreateDreamTrackerOutput{DreamTracker: created}, nil
 }
@@ -269,11 +272,14 @@ func (s *DreamTrackerService) GetDreamTrackerDetail(ctx context.Context, userID,
 	if userID == "" || strings.TrimSpace(dreamTrackerID) == "" {
 		return repository.DreamTrackerDetail{}, errs.ErrInvalidInput
 	}
+	startedAt := time.Now()
 	detail, err := s.repo.FindDreamTrackerDetail(ctx, dreamTrackerID, userID)
 	if err != nil {
+		log.Printf("dream tracker detail failed: user_id=%s dream_tracker_id=%s duration_ms=%d err=%v", userID, dreamTrackerID, time.Since(startedAt).Milliseconds(), err)
 		return repository.DreamTrackerDetail{}, err
 	}
 	detail.Summary = buildDreamTrackerSummary(detail.Requirements, detail.Milestones, detail.ProgramInfo.AdmissionDeadline)
+	log.Printf("dream tracker detail loaded: user_id=%s dream_tracker_id=%s requirements=%d milestones=%d fundings=%d duration_ms=%d", userID, dreamTrackerID, len(detail.Requirements), len(detail.Milestones), len(detail.Fundings), time.Since(startedAt).Milliseconds())
 	return detail, nil
 }
 
@@ -281,21 +287,16 @@ func (s *DreamTrackerService) ListDreamTrackers(ctx context.Context, userID stri
 	if strings.TrimSpace(userID) == "" {
 		return nil, errs.ErrInvalidInput
 	}
-
-	trackers, err := s.repo.FindDreamTrackersByUser(ctx, userID)
+	startedAt := time.Now()
+	items, err := s.repo.FindDreamTrackerDetailsByUser(ctx, userID)
 	if err != nil {
+		log.Printf("dream tracker list failed: user_id=%s stage=bulk_fetch_details duration_ms=%d err=%v", userID, time.Since(startedAt).Milliseconds(), err)
 		return nil, err
 	}
-
-	items := make([]repository.DreamTrackerDetail, 0, len(trackers))
-	for _, tracker := range trackers {
-		detail, detailErr := s.repo.FindDreamTrackerDetail(ctx, tracker.DreamTrackerID, userID)
-		if detailErr != nil {
-			return nil, detailErr
-		}
-		detail.Summary = buildDreamTrackerSummary(detail.Requirements, detail.Milestones, detail.ProgramInfo.AdmissionDeadline)
-		items = append(items, detail)
+	for i := range items {
+		items[i].Summary = buildDreamTrackerSummary(items[i].Requirements, items[i].Milestones, items[i].ProgramInfo.AdmissionDeadline)
 	}
+	log.Printf("dream tracker list completed: user_id=%s tracker_count=%d duration_ms=%d", userID, len(items), time.Since(startedAt).Milliseconds())
 
 	return items, nil
 }
@@ -331,6 +332,24 @@ func (s *DreamTrackerService) GetGroupedDreamTrackers(
 	fundings := map[string]*DreamTrackerFundingGroup{}
 	universityOrder := make([]string, 0)
 	fundingOrder := make([]string, 0)
+	selectedFundingIDs := make([]string, 0)
+	selectedFundingIDSet := make(map[string]struct{})
+
+	for _, item := range items {
+		if item.DreamTracker.FundingID == nil {
+			continue
+		}
+		id := strings.TrimSpace(*item.DreamTracker.FundingID)
+		if id == "" {
+			continue
+		}
+		if _, ok := selectedFundingIDSet[id]; ok {
+			continue
+		}
+		selectedFundingIDSet[id] = struct{}{}
+		selectedFundingIDs = append(selectedFundingIDs, id)
+	}
+	fundingNamesByID, _ := s.repo.FindFundingNamesByIDs(ctx, selectedFundingIDs)
 
 	for _, item := range items {
 		groupItem := buildDreamTrackerGroupItem(item, selectedID)
@@ -346,7 +365,7 @@ func (s *DreamTrackerService) GetGroupedDreamTrackers(
 
 		if item.DreamTracker.FundingID != nil && strings.TrimSpace(*item.DreamTracker.FundingID) != "" {
 			selectedFundingID := strings.TrimSpace(*item.DreamTracker.FundingID)
-			selectedFundingName := selectedFundingID
+			selectedFundingName := firstNonEmpty(fundingNamesByID[selectedFundingID], selectedFundingID)
 			for _, funding := range item.Fundings {
 				if strings.TrimSpace(funding.FundingID) != selectedFundingID {
 					continue
@@ -360,6 +379,11 @@ func (s *DreamTrackerService) GetGroupedDreamTrackers(
 				fundings[selectedFundingID] = &DreamTrackerFundingGroup{
 					FundingID:   selectedFundingID,
 					FundingName: selectedFundingName,
+				}
+			} else if existing := fundings[selectedFundingID]; existing != nil {
+				// If group was initialized with raw ID, upgrade to human-readable name when found later.
+				if existing.FundingName == selectedFundingID && selectedFundingName != selectedFundingID {
+					existing.FundingName = selectedFundingName
 				}
 			}
 			fundings[selectedFundingID].Items = append(fundings[selectedFundingID].Items, groupItem)
@@ -388,21 +412,34 @@ func (s *DreamTrackerService) GetDreamTrackerDashboardSummary(ctx context.Contex
 		return DreamTrackerDashboardSummary{}, errs.ErrInvalidInput
 	}
 
-	items, err := s.ListDreamTrackers(ctx, userID)
+	cached, found, err := s.repo.GetDreamTrackerDashboardSummaryCache(ctx, userID)
+	if err == nil && found && time.Since(cached.RefreshedAt) <= dreamTrackerSummaryCacheTTL {
+		return DreamTrackerDashboardSummary{
+			TotalTrackers:        cached.TotalTrackers,
+			IncompleteTrackers:   cached.IncompleteTrackers,
+			CompletedTrackers:    cached.CompletedTrackers,
+			NearDeadlineTrackers: cached.NearDeadlineTrackers,
+		}, nil
+	}
+
+	stats, err := s.repo.GetDreamTrackerDashboardSummaryStats(ctx, userID)
 	if err != nil {
 		return DreamTrackerDashboardSummary{}, err
 	}
+	_ = s.repo.UpsertDreamTrackerDashboardSummaryCache(ctx, repository.DreamTrackerDashboardSummaryCache{
+		UserID:               userID,
+		TotalTrackers:        stats.TotalTrackers,
+		IncompleteTrackers:   stats.IncompleteTrackers,
+		CompletedTrackers:    stats.CompletedTrackers,
+		NearDeadlineTrackers: stats.NearDeadlineTrackers,
+		RefreshedAt:          time.Now().UTC(),
+	})
 
-	summary := DreamTrackerDashboardSummary{TotalTrackers: len(items)}
-	for _, item := range items {
-		if isTrackerCompleted(item) {
-			summary.CompletedTrackers++
-		} else if item.DreamTracker.Status != model.DreamTrackerStatusArchived {
-			summary.IncompleteTrackers++
-		}
-		if item.Summary.IsDeadlineNear && !isTrackerCompleted(item) {
-			summary.NearDeadlineTrackers++
-		}
+	summary := DreamTrackerDashboardSummary{
+		TotalTrackers:        stats.TotalTrackers,
+		IncompleteTrackers:   stats.IncompleteTrackers,
+		CompletedTrackers:    stats.CompletedTrackers,
+		NearDeadlineTrackers: stats.NearDeadlineTrackers,
 	}
 
 	return summary, nil
@@ -504,9 +541,25 @@ func (s *DreamTrackerService) SubmitDreamRequirement(ctx context.Context, input 
 	if err := s.repo.UpdateDreamRequirementStatus(ctx, requirement); err != nil {
 		return SubmitDreamRequirementOutput{}, err
 	}
+	s.refreshDreamTrackerDashboardSummary(ctx, input.UserID)
 
 	output.Requirement = requirement
 	return output, nil
+}
+
+func (s *DreamTrackerService) refreshDreamTrackerDashboardSummary(ctx context.Context, userID string) {
+	stats, err := s.repo.GetDreamTrackerDashboardSummaryStats(ctx, userID)
+	if err != nil {
+		return
+	}
+	_ = s.repo.UpsertDreamTrackerDashboardSummaryCache(ctx, repository.DreamTrackerDashboardSummaryCache{
+		UserID:               userID,
+		TotalTrackers:        stats.TotalTrackers,
+		IncompleteTrackers:   stats.IncompleteTrackers,
+		CompletedTrackers:    stats.CompletedTrackers,
+		NearDeadlineTrackers: stats.NearDeadlineTrackers,
+		RefreshedAt:          time.Now().UTC(),
+	})
 }
 
 func (s *DreamTrackerService) UploadDreamRequirementDocument(ctx context.Context, input UploadDreamRequirementDocumentInput) (UploadDreamRequirementDocumentOutput, int, error) {

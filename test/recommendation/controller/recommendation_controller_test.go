@@ -459,6 +459,51 @@ func TestCreateCVRecommendationSuccessController(t *testing.T) {
 	}
 }
 
+func TestCreateProfileRecommendationAsyncProcessingController(t *testing.T) {
+	svc := &fakeRecommendationService{
+		profileOutput: service.CreateRecommendationWorkflowOutput{
+			SubmissionID: "sub-async",
+			Status:       model.RecommendationStatusProcessing,
+		},
+	}
+	router := setupRecommendationRouter(svc)
+
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	transcriptFile, _ := writer.CreateFormFile("transcript_file", "transcript.pdf")
+	_, _ = transcriptFile.Write([]byte("pdf"))
+	cvFile, _ := writer.CreateFormFile("cv_file", "cv.pdf")
+	_, _ = cvFile.Write([]byte("pdf"))
+	_ = writer.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/recommendations/profile", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected %d got %d", http.StatusAccepted, rec.Code)
+	}
+
+	var payload struct {
+		SubmissionID string `json:"submission_id"`
+		Status       string `json:"status"`
+		PollingURL   string `json:"polling_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid response body: %v", err)
+	}
+	if payload.SubmissionID != "sub-async" {
+		t.Fatalf("unexpected submission id: %s", payload.SubmissionID)
+	}
+	if payload.Status != string(model.RecommendationStatusProcessing) {
+		t.Fatalf("unexpected status: %s", payload.Status)
+	}
+	if payload.PollingURL != "/recommendations/submissions/sub-async" {
+		t.Fatalf("unexpected polling url: %s", payload.PollingURL)
+	}
+}
+
 func TestCreateTranscriptRecommendationSuccessController(t *testing.T) {
 	svc := &fakeRecommendationService{}
 	router := setupRecommendationRouter(svc)

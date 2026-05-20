@@ -3,8 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"boundless-be/errs"
@@ -29,16 +32,37 @@ type DreamTrackerSeed struct {
 	FundingID   *string
 }
 
+type DreamTrackerDashboardSummaryStats struct {
+	TotalTrackers        int
+	IncompleteTrackers   int
+	CompletedTrackers    int
+	NearDeadlineTrackers int
+}
+
+type DreamTrackerDashboardSummaryCache struct {
+	UserID               string
+	TotalTrackers        int
+	IncompleteTrackers   int
+	CompletedTrackers    int
+	NearDeadlineTrackers int
+	RefreshedAt          time.Time
+}
+
 type DreamTrackerRepository interface {
 	CreateDreamTracker(ctx context.Context, tracker model.DreamTracker) (model.DreamTracker, error)
 	FindDreamTrackersByUser(ctx context.Context, userID string) ([]model.DreamTracker, error)
+	FindDreamTrackerDetailsByUser(ctx context.Context, userID string) ([]DreamTrackerDetail, error)
 	FindDreamTrackerDetail(ctx context.Context, dreamTrackerID, userID string) (DreamTrackerDetail, error)
+	GetDreamTrackerDashboardSummaryStats(ctx context.Context, userID string) (DreamTrackerDashboardSummaryStats, error)
+	GetDreamTrackerDashboardSummaryCache(ctx context.Context, userID string) (DreamTrackerDashboardSummaryCache, bool, error)
+	UpsertDreamTrackerDashboardSummaryCache(ctx context.Context, cache DreamTrackerDashboardSummaryCache) error
 	ResolveDreamTrackerSeed(ctx context.Context, programID *string, sourceRecResultID *string, scholarshipName *string) (DreamTrackerSeed, error)
 	CreateDocument(ctx context.Context, doc model.Document) (model.Document, error)
 	FindDocumentByIDAndUser(ctx context.Context, documentID, userID string) (model.Document, error)
 	FindReusableDocumentByUserAndType(ctx context.Context, userID, documentType string) (model.Document, bool, error)
 	FindDreamRequirementStatusByIDAndUser(ctx context.Context, dreamReqStatusID, userID string) (model.DreamRequirementStatus, error)
 	UpdateDreamRequirementStatus(ctx context.Context, requirement model.DreamRequirementStatus) error
+	FindFundingNamesByIDs(ctx context.Context, fundingIDs []string) (map[string]string, error)
 }
 
 type DBDreamTrackerRepository struct {
@@ -93,35 +117,48 @@ func (r *DBDreamTrackerRepository) CreateDreamTracker(ctx context.Context, track
 }
 
 func (r *DBDreamTrackerRepository) FindDreamTrackerDetail(ctx context.Context, dreamTrackerID, userID string) (DreamTrackerDetail, error) {
+	startedAt := time.Now()
 	var detail DreamTrackerDetail
+	stageStartedAt := time.Now()
 	tracker, err := r.findDreamTracker(ctx, dreamTrackerID, userID)
 	if err != nil {
+		log.Printf("dream tracker repo detail failed: user_id=%s dream_tracker_id=%s stage=find_tracker duration_ms=%d err=%v", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds(), err)
 		return DreamTrackerDetail{}, err
 	}
+	log.Printf("dream tracker repo detail stage: user_id=%s dream_tracker_id=%s stage=find_tracker duration_ms=%d", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds())
 
 	// Treat enrichment queries as best-effort so one inconsistent related row
 	// does not break the entire dream tracker dashboard for the user.
+	stageStartedAt = time.Now()
 	requirements, err := r.findDreamRequirementDetails(ctx, dreamTrackerID)
 	if err != nil {
 		requirements = []model.DreamRequirementDetail{}
 	}
+	log.Printf("dream tracker repo detail stage: user_id=%s dream_tracker_id=%s stage=find_requirements duration_ms=%d requirements=%d", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds(), len(requirements))
+	stageStartedAt = time.Now()
 	programInfo, err := r.findDreamTrackerProgramInfo(ctx, tracker)
 	if err != nil {
 		programInfo = model.DreamTrackerProgramInfo{ProgramID: tracker.ProgramID}
 	}
+	log.Printf("dream tracker repo detail stage: user_id=%s dream_tracker_id=%s stage=find_program_info duration_ms=%d", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds())
+	stageStartedAt = time.Now()
 	milestones, err := r.findDreamKeyMilestones(ctx, dreamTrackerID)
 	if err != nil {
 		milestones = []model.DreamKeyMilestone{}
 	}
+	log.Printf("dream tracker repo detail stage: user_id=%s dream_tracker_id=%s stage=find_milestones duration_ms=%d milestones=%d", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds(), len(milestones))
+	stageStartedAt = time.Now()
 	fundings, err := r.findDreamTrackerFundings(ctx, tracker)
 	if err != nil {
 		fundings = []model.DreamTrackerFundingOption{}
 	}
+	log.Printf("dream tracker repo detail stage: user_id=%s dream_tracker_id=%s stage=find_fundings duration_ms=%d fundings=%d", userID, dreamTrackerID, time.Since(stageStartedAt).Milliseconds(), len(fundings))
 	detail.DreamTracker = tracker
 	detail.ProgramInfo = programInfo
 	detail.Requirements = requirements
 	detail.Milestones = milestones
 	detail.Fundings = fundings
+	log.Printf("dream tracker repo detail completed: user_id=%s dream_tracker_id=%s duration_ms=%d", userID, dreamTrackerID, time.Since(startedAt).Milliseconds())
 	return detail, nil
 }
 
@@ -152,6 +189,468 @@ func (r *DBDreamTrackerRepository) FindDreamTrackersByUser(ctx context.Context, 
 	}
 
 	return items, nil
+}
+
+func (r *DBDreamTrackerRepository) FindDreamTrackerDetailsByUser(ctx context.Context, userID string) ([]DreamTrackerDetail, error) {
+	trackers, err := r.FindDreamTrackersByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(trackers) == 0 {
+		return []DreamTrackerDetail{}, nil
+	}
+
+	trackerIDs := make([]string, 0, len(trackers))
+	detailByID := make(map[string]*DreamTrackerDetail, len(trackers))
+	for _, tracker := range trackers {
+		trackerIDs = append(trackerIDs, tracker.DreamTrackerID)
+		detailByID[tracker.DreamTrackerID] = &DreamTrackerDetail{
+			DreamTracker: tracker,
+			ProgramInfo:  model.DreamTrackerProgramInfo{ProgramID: tracker.ProgramID},
+			Requirements: []model.DreamRequirementDetail{},
+			Milestones:   []model.DreamKeyMilestone{},
+			Fundings:     []model.DreamTrackerFundingOption{},
+		}
+	}
+
+	trackerIDsJSON, err := json.Marshal(trackerIDs)
+	if err != nil {
+		return nil, fmt.Errorf("marshal dream tracker ids: %w", err)
+	}
+
+	reqQuery := `
+		SELECT drs.dream_req_status_id, drs.dream_tracker_id, drs.document_id, drs.req_catalog_id, drs.status, drs.notes, drs.ai_status, drs.ai_messages, drs.created_at,
+		       rc.key, rc.label, rc.kategori, rc.deskripsi, COALESCE(fr.is_required, FALSE),
+		       d.original_filename, d.public_url, d.mime_type, d.size_bytes, d.document_type, d.uploaded_at
+		FROM dream_requirement_status drs
+		INNER JOIN dream_tracker dt ON dt.dream_tracker_id = drs.dream_tracker_id
+		INNER JOIN requirement_catalog rc ON rc.req_catalog_id = drs.req_catalog_id
+		LEFT JOIN funding_requirements fr ON fr.funding_id = dt.funding_id AND fr.req_catalog_id = drs.req_catalog_id
+		LEFT JOIN documents d ON d.document_id = drs.document_id
+		WHERE drs.dream_tracker_id::text IN (
+			SELECT value FROM jsonb_array_elements_text($1::jsonb)
+		)
+		ORDER BY drs.created_at ASC, drs.dream_req_status_id ASC
+	`
+	if rows, qErr := r.db.QueryContext(ctx, reqQuery, string(trackerIDsJSON)); qErr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			item, scanErr := scanDreamRequirementDetail(rows)
+			if scanErr != nil {
+				log.Printf("dream tracker bulk detail scan requirement failed: user_id=%s err=%v", userID, scanErr)
+				continue
+			}
+			if detail := detailByID[item.DreamTrackerID]; detail != nil {
+				detail.Requirements = append(detail.Requirements, item)
+			}
+		}
+	} else {
+		log.Printf("dream tracker bulk detail requirements failed: user_id=%s err=%v", userID, qErr)
+	}
+
+	programQuery := `
+		SELECT
+			dt.dream_tracker_id,
+			ap.nama,
+			ap.intake,
+			ap.deadline,
+			ap.website_url,
+			COALESCE(NULLIF(rr.program_name, ''), p.nama),
+			COALESCE(NULLIF(rr.university_name, ''), u.nama)
+		FROM dream_tracker dt
+		LEFT JOIN admission_paths ap ON ap.admission_id = dt.admission_id
+		LEFT JOIN recommendation_results rr ON rr.rec_result_id = dt.source_rec_result_id
+		LEFT JOIN programs p ON p.program_id = dt.program_id
+		LEFT JOIN universities u ON u.id = p.university_id
+		WHERE dt.dream_tracker_id::text IN (
+			SELECT value FROM jsonb_array_elements_text($1::jsonb)
+		)
+	`
+	if rows, qErr := r.db.QueryContext(ctx, programQuery, string(trackerIDsJSON)); qErr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var dreamTrackerID string
+			var admissionName sql.NullString
+			var intake sql.NullString
+			var admissionDeadline sql.NullTime
+			var admissionURL sql.NullString
+			var programName sql.NullString
+			var universityName sql.NullString
+			if scanErr := rows.Scan(
+				&dreamTrackerID,
+				&admissionName,
+				&intake,
+				&admissionDeadline,
+				&admissionURL,
+				&programName,
+				&universityName,
+			); scanErr != nil {
+				log.Printf("dream tracker bulk detail scan program failed: user_id=%s err=%v", userID, scanErr)
+				continue
+			}
+			if detail := detailByID[dreamTrackerID]; detail != nil {
+				assignNullString(&detail.ProgramInfo.AdmissionName, admissionName)
+				assignNullString(&detail.ProgramInfo.Intake, intake)
+				assignNullTime(&detail.ProgramInfo.AdmissionDeadline, admissionDeadline)
+				assignNullString(&detail.ProgramInfo.AdmissionURL, admissionURL)
+				assignNullString(&detail.ProgramInfo.ProgramName, programName)
+				assignNullString(&detail.ProgramInfo.UniversityName, universityName)
+			}
+		}
+	} else {
+		log.Printf("dream tracker bulk detail program info failed: user_id=%s err=%v", userID, qErr)
+	}
+
+	milestoneQuery := `
+		SELECT dream_milestone_id, dream_tracker_id, title, description, deadline_date, is_required, status, created_at, updated_at
+		FROM dream_key_milestones
+		WHERE dream_tracker_id::text IN (
+			SELECT value FROM jsonb_array_elements_text($1::jsonb)
+		)
+		ORDER BY deadline_date ASC NULLS LAST, created_at ASC
+	`
+	if rows, qErr := r.db.QueryContext(ctx, milestoneQuery, string(trackerIDsJSON)); qErr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var item model.DreamKeyMilestone
+			var description sql.NullString
+			var deadlineDate sql.NullTime
+			if scanErr := rows.Scan(
+				&item.DreamMilestoneID,
+				&item.DreamTrackerID,
+				&item.Title,
+				&description,
+				&deadlineDate,
+				&item.IsRequired,
+				&item.Status,
+				&item.CreatedAt,
+				&item.UpdatedAt,
+			); scanErr != nil {
+				log.Printf("dream tracker bulk detail scan milestone failed: user_id=%s err=%v", userID, scanErr)
+				continue
+			}
+			assignNullString(&item.Description, description)
+			assignNullTime(&item.DeadlineDate, deadlineDate)
+			if detail := detailByID[item.DreamTrackerID]; detail != nil {
+				detail.Milestones = append(detail.Milestones, item)
+			}
+		}
+	} else {
+		log.Printf("dream tracker bulk detail milestones failed: user_id=%s err=%v", userID, qErr)
+	}
+
+	fundingQuery := `
+		SELECT tb.dream_tracker_id, tb.funding_id, fo.funding_id, fo.nama_beasiswa, fo.deskripsi, fo.provider, fo.tipe_pembiayaan, fo.website
+		FROM dream_tracker tb
+		INNER JOIN admission_funding af ON af.admission_id = tb.admission_id
+		INNER JOIN funding_options fo ON fo.funding_id = af.funding_id
+		WHERE tb.dream_tracker_id::text IN (
+			SELECT value FROM jsonb_array_elements_text($1::jsonb)
+		)
+		ORDER BY tb.dream_tracker_id ASC, fo.nama_beasiswa ASC
+	`
+	if rows, qErr := r.db.QueryContext(ctx, fundingQuery, string(trackerIDsJSON)); qErr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var dreamTrackerID string
+			var selectedFundingID sql.NullString
+			var item model.DreamTrackerFundingOption
+			if scanErr := rows.Scan(
+				&dreamTrackerID,
+				&selectedFundingID,
+				&item.FundingID,
+				&item.NamaBeasiswa,
+				&item.Deskripsi,
+				&item.Provider,
+				&item.TipePembiayaan,
+				&item.Website,
+			); scanErr != nil {
+				log.Printf("dream tracker bulk detail scan funding failed: user_id=%s err=%v", userID, scanErr)
+				continue
+			}
+			if selectedFundingID.Valid {
+				item.Status = fundingStatusForTracker(item.FundingID, &selectedFundingID.String)
+			} else {
+				item.Status = model.DreamTrackerFundingStatusAvailable
+			}
+			if detail := detailByID[dreamTrackerID]; detail != nil {
+				detail.Fundings = append(detail.Fundings, item)
+			}
+		}
+	} else {
+		log.Printf("dream tracker bulk detail fundings failed: user_id=%s err=%v", userID, qErr)
+	}
+
+	missingFundingIDs := make(map[string]struct{})
+	for _, tracker := range trackers {
+		if tracker.FundingID == nil || strings.TrimSpace(*tracker.FundingID) == "" {
+			continue
+		}
+		selected := strings.TrimSpace(*tracker.FundingID)
+		detail := detailByID[tracker.DreamTrackerID]
+		found := false
+		for _, item := range detail.Fundings {
+			if strings.TrimSpace(item.FundingID) == selected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missingFundingIDs[selected] = struct{}{}
+		}
+	}
+
+	if len(missingFundingIDs) > 0 {
+		missingIDs := make([]string, 0, len(missingFundingIDs))
+		for id := range missingFundingIDs {
+			missingIDs = append(missingIDs, id)
+		}
+		missingIDsJSON, mErr := json.Marshal(missingIDs)
+		if mErr == nil {
+			query := `
+				SELECT fo.funding_id, fo.nama_beasiswa, fo.deskripsi, fo.provider, fo.tipe_pembiayaan, fo.website
+				FROM funding_options fo
+				WHERE fo.funding_id IN (
+					SELECT value FROM jsonb_array_elements_text($1::jsonb)
+				)
+			`
+			if rows, qErr := r.db.QueryContext(ctx, query, string(missingIDsJSON)); qErr == nil {
+				defer rows.Close()
+				fundingByID := make(map[string]model.DreamTrackerFundingOption, len(missingIDs))
+				for rows.Next() {
+					var item model.DreamTrackerFundingOption
+					if scanErr := rows.Scan(&item.FundingID, &item.NamaBeasiswa, &item.Deskripsi, &item.Provider, &item.TipePembiayaan, &item.Website); scanErr != nil {
+						continue
+					}
+					item.Status = model.DreamTrackerFundingStatusSelected
+					fundingByID[item.FundingID] = item
+				}
+				for _, tracker := range trackers {
+					if tracker.FundingID == nil || strings.TrimSpace(*tracker.FundingID) == "" {
+						continue
+					}
+					selected := strings.TrimSpace(*tracker.FundingID)
+					detail := detailByID[tracker.DreamTrackerID]
+					found := false
+					for _, item := range detail.Fundings {
+						if strings.TrimSpace(item.FundingID) == selected {
+							found = true
+							break
+						}
+					}
+					if !found {
+						if item, ok := fundingByID[selected]; ok {
+							detail.Fundings = append(detail.Fundings, item)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	items := make([]DreamTrackerDetail, 0, len(trackers))
+	for _, tracker := range trackers {
+		if detail := detailByID[tracker.DreamTrackerID]; detail != nil {
+			items = append(items, *detail)
+		}
+	}
+	return items, nil
+}
+
+func (r *DBDreamTrackerRepository) GetDreamTrackerDashboardSummaryStats(ctx context.Context, userID string) (DreamTrackerDashboardSummaryStats, error) {
+	query := `
+		WITH tracker_base AS (
+			SELECT dt.dream_tracker_id, dt.status, dt.admission_id
+			FROM dream_tracker dt
+			WHERE dt.user_id = $1
+		),
+		requirement_counts AS (
+			SELECT
+				drs.dream_tracker_id,
+				COUNT(*)::int AS total_requirements,
+				COUNT(*) FILTER (
+					WHERE drs.status IN ('UPLOADED', 'VERIFIED', 'VERIFIED_WITH_WARNING')
+				)::int AS completed_requirements
+			FROM dream_requirement_status drs
+			INNER JOIN tracker_base tb ON tb.dream_tracker_id = drs.dream_tracker_id
+			GROUP BY drs.dream_tracker_id
+		),
+		deadline_candidates AS (
+			SELECT
+				tb.dream_tracker_id,
+				m.next_milestone_deadline,
+				ap.deadline AS admission_deadline
+			FROM tracker_base tb
+			LEFT JOIN LATERAL (
+				SELECT dkm.deadline_date AS next_milestone_deadline
+				FROM dream_key_milestones dkm
+				WHERE dkm.dream_tracker_id = tb.dream_tracker_id
+				  AND dkm.deadline_date >= NOW() AT TIME ZONE 'UTC'
+				ORDER BY dkm.deadline_date ASC
+				LIMIT 1
+			) m ON TRUE
+			LEFT JOIN admission_paths ap ON ap.admission_id = tb.admission_id
+		),
+		per_tracker AS (
+			SELECT
+				tb.dream_tracker_id,
+				tb.status,
+				COALESCE(rc.total_requirements, 0) AS total_requirements,
+				COALESCE(rc.completed_requirements, 0) AS completed_requirements,
+				COALESCE(dc.next_milestone_deadline, dc.admission_deadline) AS next_deadline
+			FROM tracker_base tb
+			LEFT JOIN requirement_counts rc ON rc.dream_tracker_id = tb.dream_tracker_id
+			LEFT JOIN deadline_candidates dc ON dc.dream_tracker_id = tb.dream_tracker_id
+		)
+		SELECT
+			COUNT(*)::int AS total_trackers,
+			COUNT(*) FILTER (
+				WHERE status = 'COMPLETED'
+				   OR (total_requirements > 0 AND completed_requirements = total_requirements)
+			)::int AS completed_trackers,
+			COUNT(*) FILTER (
+				WHERE status != 'ARCHIVED'
+				  AND NOT (
+					status = 'COMPLETED'
+					OR (total_requirements > 0 AND completed_requirements = total_requirements)
+				  )
+			)::int AS incomplete_trackers,
+			COUNT(*) FILTER (
+				WHERE NOT (
+					status = 'COMPLETED'
+					OR (total_requirements > 0 AND completed_requirements = total_requirements)
+				)
+				  AND next_deadline IS NOT NULL
+				  AND next_deadline >= (NOW() AT TIME ZONE 'UTC')
+				  AND next_deadline <= ((NOW() AT TIME ZONE 'UTC') + INTERVAL '7 days')
+			)::int AS near_deadline_trackers
+		FROM per_tracker
+	`
+
+	var stats DreamTrackerDashboardSummaryStats
+	if err := r.db.QueryRowContext(ctx, query, userID).Scan(
+		&stats.TotalTrackers,
+		&stats.CompletedTrackers,
+		&stats.IncompleteTrackers,
+		&stats.NearDeadlineTrackers,
+	); err != nil {
+		return DreamTrackerDashboardSummaryStats{}, fmt.Errorf("get dream tracker dashboard summary stats: %w", err)
+	}
+	return stats, nil
+}
+
+func (r *DBDreamTrackerRepository) GetDreamTrackerDashboardSummaryCache(ctx context.Context, userID string) (DreamTrackerDashboardSummaryCache, bool, error) {
+	query := `
+		SELECT user_id, total_trackers, incomplete_trackers, completed_trackers, near_deadline_trackers, refreshed_at
+		FROM dream_tracker_dashboard_summaries
+		WHERE user_id = $1
+	`
+
+	var cache DreamTrackerDashboardSummaryCache
+	err := r.db.QueryRowContext(ctx, query, userID).Scan(
+		&cache.UserID,
+		&cache.TotalTrackers,
+		&cache.IncompleteTrackers,
+		&cache.CompletedTrackers,
+		&cache.NearDeadlineTrackers,
+		&cache.RefreshedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return DreamTrackerDashboardSummaryCache{}, false, nil
+		}
+		return DreamTrackerDashboardSummaryCache{}, false, fmt.Errorf("get dream tracker dashboard summary cache: %w", err)
+	}
+	return cache, true, nil
+}
+
+func (r *DBDreamTrackerRepository) UpsertDreamTrackerDashboardSummaryCache(ctx context.Context, cache DreamTrackerDashboardSummaryCache) error {
+	query := `
+		INSERT INTO dream_tracker_dashboard_summaries
+		(user_id, total_trackers, incomplete_trackers, completed_trackers, near_deadline_trackers, refreshed_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (user_id) DO UPDATE
+		SET total_trackers = EXCLUDED.total_trackers,
+		    incomplete_trackers = EXCLUDED.incomplete_trackers,
+		    completed_trackers = EXCLUDED.completed_trackers,
+		    near_deadline_trackers = EXCLUDED.near_deadline_trackers,
+		    refreshed_at = EXCLUDED.refreshed_at
+	`
+	_, err := r.db.ExecContext(
+		ctx,
+		query,
+		cache.UserID,
+		cache.TotalTrackers,
+		cache.IncompleteTrackers,
+		cache.CompletedTrackers,
+		cache.NearDeadlineTrackers,
+		cache.RefreshedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert dream tracker dashboard summary cache: %w", err)
+	}
+	return nil
+}
+
+func (r *DBDreamTrackerRepository) FindFundingNamesByIDs(ctx context.Context, fundingIDs []string) (map[string]string, error) {
+	names := make(map[string]string)
+	if len(fundingIDs) == 0 {
+		return names, nil
+	}
+
+	unique := make(map[string]struct{}, len(fundingIDs))
+	filtered := make([]string, 0, len(fundingIDs))
+	for _, id := range fundingIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := unique[trimmed]; exists {
+			continue
+		}
+		unique[trimmed] = struct{}{}
+		filtered = append(filtered, trimmed)
+	}
+	if len(filtered) == 0 {
+		return names, nil
+	}
+
+	payload, err := json.Marshal(filtered)
+	if err != nil {
+		return nil, fmt.Errorf("marshal funding ids: %w", err)
+	}
+
+	query := `
+		SELECT funding_id, nama_beasiswa
+		FROM funding_options
+		WHERE funding_id::text IN (
+			SELECT value FROM jsonb_array_elements_text($1::jsonb)
+		)
+	`
+	rows, err := r.db.QueryContext(ctx, query, string(payload))
+	if err != nil {
+		return nil, fmt.Errorf("find funding names by ids: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id string
+		var name sql.NullString
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("scan funding name: %w", err)
+		}
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if name.Valid && strings.TrimSpace(name.String) != "" {
+			names[id] = strings.TrimSpace(name.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate funding names: %w", err)
+	}
+
+	return names, nil
 }
 
 func (r *DBDreamTrackerRepository) ResolveDreamTrackerSeed(ctx context.Context, programID *string, sourceRecResultID *string, scholarshipName *string) (DreamTrackerSeed, error) {

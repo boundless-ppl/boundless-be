@@ -143,12 +143,7 @@ func (c *RecommendationController) CreateProfileRecommendation(ctx *gin.Context)
 		return
 	}
 
-	ctx.JSON(http.StatusCreated, dto.CreateRecommendationWorkflowResponse{
-		SubmissionID: output.SubmissionID,
-		Status:       string(output.Status),
-		ResultSetID:  output.ResultSetID,
-		Result:       output.Result,
-	})
+	c.writeRecommendationWorkflowResponse(ctx, output)
 }
 
 func (c *RecommendationController) CreateTranscriptRecommendation(ctx *gin.Context) {
@@ -170,12 +165,7 @@ func (c *RecommendationController) CreateTranscriptRecommendation(ctx *gin.Conte
 		return
 	}
 
-	ctx.JSON(http.StatusCreated, dto.CreateRecommendationWorkflowResponse{
-		SubmissionID: output.SubmissionID,
-		Status:       string(output.Status),
-		ResultSetID:  output.ResultSetID,
-		Result:       output.Result,
-	})
+	c.writeRecommendationWorkflowResponse(ctx, output)
 }
 
 func (c *RecommendationController) CreateCVRecommendation(ctx *gin.Context) {
@@ -197,12 +187,24 @@ func (c *RecommendationController) CreateCVRecommendation(ctx *gin.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusCreated, dto.CreateRecommendationWorkflowResponse{
+	c.writeRecommendationWorkflowResponse(ctx, output)
+}
+
+func (c *RecommendationController) writeRecommendationWorkflowResponse(ctx *gin.Context, output service.CreateRecommendationWorkflowOutput) {
+	response := dto.CreateRecommendationWorkflowResponse{
 		SubmissionID: output.SubmissionID,
 		Status:       string(output.Status),
 		ResultSetID:  output.ResultSetID,
 		Result:       output.Result,
-	})
+	}
+
+	if output.Status == model.RecommendationStatusProcessing {
+		response.PollingURL = "/recommendations/submissions/" + output.SubmissionID
+		ctx.JSON(http.StatusAccepted, response)
+		return
+	}
+
+	ctx.JSON(http.StatusCreated, response)
 }
 
 func (c *RecommendationController) GetSubmissionDetail(ctx *gin.Context) {

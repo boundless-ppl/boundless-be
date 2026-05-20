@@ -36,4 +36,5 @@ type CreateRecommendationWorkflowResponse struct {
 	Status       string                               `json:"status"`
 	ResultSetID  string                               `json:"result_set_id,omitempty"`
 	Result       *GlobalMatchAIRecommendationResponse `json:"result,omitempty"`
+	PollingURL   string                               `json:"polling_url,omitempty"`
 }
