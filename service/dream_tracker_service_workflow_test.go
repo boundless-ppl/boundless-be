@@ -26,6 +26,12 @@ type fakeDreamTrackerRepo struct {
 	detail    repository.DreamTrackerDetail
 	detailErr error
 
+	summaryStats    repository.DreamTrackerDashboardSummaryStats
+	summaryStatsErr error
+	summaryCache    repository.DreamTrackerDashboardSummaryCache
+	summaryCacheHit bool
+	summaryCacheErr error
+
 	document    model.Document
 	documentErr error
 
@@ -51,11 +57,44 @@ func (f *fakeDreamTrackerRepo) FindDreamTrackersByUser(ctx context.Context, user
 	return f.trackersByUser, nil
 }
 
+func (f *fakeDreamTrackerRepo) FindDreamTrackerDetailsByUser(ctx context.Context, userID string) ([]repository.DreamTrackerDetail, error) {
+	if f.trackersErr != nil {
+		return nil, f.trackersErr
+	}
+	items := make([]repository.DreamTrackerDetail, 0, len(f.trackersByUser))
+	for _, tracker := range f.trackersByUser {
+		detail := f.detail
+		detail.DreamTracker = tracker
+		items = append(items, detail)
+	}
+	return items, nil
+}
+
 func (f *fakeDreamTrackerRepo) FindDreamTrackerDetail(ctx context.Context, dreamTrackerID, userID string) (repository.DreamTrackerDetail, error) {
 	if f.detailErr != nil {
 		return repository.DreamTrackerDetail{}, f.detailErr
 	}
 	return f.detail, nil
+}
+
+func (f *fakeDreamTrackerRepo) GetDreamTrackerDashboardSummaryStats(ctx context.Context, userID string) (repository.DreamTrackerDashboardSummaryStats, error) {
+	if f.summaryStatsErr != nil {
+		return repository.DreamTrackerDashboardSummaryStats{}, f.summaryStatsErr
+	}
+	return f.summaryStats, nil
+}
+
+func (f *fakeDreamTrackerRepo) GetDreamTrackerDashboardSummaryCache(ctx context.Context, userID string) (repository.DreamTrackerDashboardSummaryCache, bool, error) {
+	if f.summaryCacheErr != nil {
+		return repository.DreamTrackerDashboardSummaryCache{}, false, f.summaryCacheErr
+	}
+	return f.summaryCache, f.summaryCacheHit, nil
+}
+
+func (f *fakeDreamTrackerRepo) UpsertDreamTrackerDashboardSummaryCache(ctx context.Context, cache repository.DreamTrackerDashboardSummaryCache) error {
+	f.summaryCache = cache
+	f.summaryCacheHit = true
+	return nil
 }
 
 func (f *fakeDreamTrackerRepo) ResolveDreamTrackerSeed(ctx context.Context, programID *string, sourceRecResultID *string, scholarshipName *string) (repository.DreamTrackerSeed, error) {
@@ -93,6 +132,14 @@ func (f *fakeDreamTrackerRepo) UpdateDreamRequirementStatus(ctx context.Context,
 		return f.updateErr
 	}
 	return nil
+}
+
+func (f *fakeDreamTrackerRepo) FindFundingNamesByIDs(ctx context.Context, fundingIDs []string) (map[string]string, error) {
+	result := make(map[string]string, len(fundingIDs))
+	for _, id := range fundingIDs {
+		result[id] = id
+	}
+	return result, nil
 }
 
 type fakeDreamReviewer struct {
@@ -154,6 +201,12 @@ func TestDreamTrackerServiceGetAndListDetail(t *testing.T) {
 	now := time.Now().UTC()
 	repo := &fakeDreamTrackerRepo{
 		trackersByUser: []model.DreamTracker{{DreamTrackerID: "tracker-1"}},
+		summaryStats: repository.DreamTrackerDashboardSummaryStats{
+			TotalTrackers:        1,
+			IncompleteTrackers:   1,
+			CompletedTrackers:    0,
+			NearDeadlineTrackers: 1,
+		},
 		detail: repository.DreamTrackerDetail{
 			DreamTracker: model.DreamTracker{
 				DreamTrackerID: "tracker-1",
@@ -191,6 +244,12 @@ func TestDreamTrackerServiceGroupedAndDashboardSummary(t *testing.T) {
 	univ := "University A"
 	repo := &fakeDreamTrackerRepo{
 		trackersByUser: []model.DreamTracker{{DreamTrackerID: "tracker-1"}},
+		summaryStats: repository.DreamTrackerDashboardSummaryStats{
+			TotalTrackers:        1,
+			IncompleteTrackers:   1,
+			CompletedTrackers:    0,
+			NearDeadlineTrackers: 1,
+		},
 		detail: repository.DreamTrackerDetail{
 			DreamTracker: model.DreamTracker{
 				DreamTrackerID: "tracker-1",
