@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"log"
 	"mime/multipart"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"boundless-be/dto"
-	"boundless-be/errs"
 	"boundless-be/middleware"
 	"boundless-be/model"
 	"boundless-be/service"
@@ -82,19 +80,7 @@ func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 	result, err := c.paymentService.CreatePayment(ctx.Request.Context(), userID.(string), req.SubscriptionID)
 	if err != nil {
 		log.Printf("CreatePayment error: %v", err)
-		switch {
-		case errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		case errors.Is(err, errs.ErrUnauthorized):
-			ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
-		case errors.Is(err, errs.ErrSubscriptionNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "subscription not found"})
-		default:
-			log.Printf("CreatePayment internal error userID=%s: %v", userID.(string), err)
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{
-				Error: "internal server error",
-			})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -138,14 +124,7 @@ func (c *PaymentController) GetMyPayment(ctx *gin.Context) {
 
 	result, err := c.paymentService.GetMyPayment(ctx.Request.Context(), userID.(string), paymentID)
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		case errors.Is(err, errs.ErrPaymentNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "payment not found"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -199,12 +178,7 @@ func (c *PaymentController) ListAdminPayments(ctx *gin.Context) {
 		pageSize,
 	)
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrInvalidPaymentStatus):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid payment status"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -258,18 +232,7 @@ func (c *PaymentController) UpdatePaymentStatus(ctx *gin.Context) {
 		req.ProofDocumentID,
 	)
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		case errors.Is(err, errs.ErrInvalidPaymentStatus):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid payment status"})
-		case errors.Is(err, errs.ErrPaymentNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "payment not found"})
-		case errors.Is(err, errs.ErrPaymentNotPending):
-			ctx.JSON(http.StatusConflict, dto.ErrorResponse{Error: "payment already finalized"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -316,16 +279,7 @@ func (c *PaymentController) UploadPaymentProof(ctx *gin.Context) {
 
 	doc, err := c.paymentService.UploadProofForPayment(ctx.Request.Context(), userID.(string), paymentID, file)
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		case errors.Is(err, errs.ErrPaymentNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "payment not found"})
-		case errors.Is(err, errs.ErrPaymentNotPending):
-			ctx.JSON(http.StatusConflict, dto.ErrorResponse{Error: "payment already finalized"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
