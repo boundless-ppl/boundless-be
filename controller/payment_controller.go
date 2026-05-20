@@ -81,7 +81,6 @@ func (c *PaymentController) CreatePayment(ctx *gin.Context) {
 
 	result, err := c.paymentService.CreatePayment(ctx.Request.Context(), userID.(string), req.SubscriptionID)
 	if err != nil {
-		log.Printf("CreatePayment error: %v", err)
 		switch {
 		case errors.Is(err, errs.ErrInvalidInput):
 			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})

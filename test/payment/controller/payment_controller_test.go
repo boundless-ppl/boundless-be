@@ -23,6 +23,8 @@ import (
 )
 
 type fakePaymentService struct {
+	listPackagesOut  []model.Subscription
+	listPackagesErr  error
 	createPaymentOut service.CreatePaymentOutput
 	createPaymentErr error
 	getMyPaymentOut  service.PaymentDetailOutput
@@ -36,7 +38,7 @@ type fakePaymentService struct {
 }
 
 func (f *fakePaymentService) ListPackages(ctx context.Context) ([]model.Subscription, error) {
-	return nil, nil
+	return f.listPackagesOut, f.listPackagesErr
 }
 func (f *fakePaymentService) CreatePayment(ctx context.Context, userID, subscriptionID string) (service.CreatePaymentOutput, error) {
 	return f.createPaymentOut, f.createPaymentErr
@@ -679,5 +681,281 @@ func TestUploadProofConflictController(t *testing.T) {
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected %d, got %d", http.StatusConflict, rec.Code)
+	}
+}
+
+// ── ListPackages error path ───────────────────────────────────────────────────
+
+func TestListPackagesErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/subscriptions/packages", controller.NewPaymentController(&fakePaymentService{listPackagesErr: errors.New("db timeout")}).ListPackages)
+
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions/packages", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+// ── GetMyPayment unauthenticated ──────────────────────────────────────────────
+
+func TestGetMyPaymentUnauthorizedController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/payments/:id", controller.NewPaymentController(&fakePaymentService{}).GetMyPayment)
+
+	req := httptest.NewRequest(http.MethodGet, "/payments/11111111-1111-1111-1111-111111111111", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected %d, got %d", http.StatusUnauthorized, rec.Code)
+	}
+}
+
+// ── ListAdminPayments internal error ──────────────────────────────────────────
+
+func TestListAdminPaymentsInternalErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/admin/payments", controller.NewPaymentController(&fakePaymentService{listAdminErr: errors.New("db timeout")}).ListAdminPayments)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/payments", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+}
+
+// ── UpdatePaymentStatus ErrInvalidInput ───────────────────────────────────────
+
+func TestUpdatePaymentStatusInvalidInputController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PATCH("/admin/payments/:id/status", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "admin-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{updateErr: errs.ErrInvalidInput}).UpdatePaymentStatus)
+
+	req := httptest.NewRequest(http.MethodPatch, "/admin/payments/11111111-1111-1111-1111-111111111111/status", bytes.NewBufferString(`{"status":"success"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+// ── UploadPaymentProof ErrInvalidInput ────────────────────────────────────────
+
+func TestUploadProofInvalidInputController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/payments/:id/proof", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{uploadErr: errs.ErrInvalidInput}).UploadPaymentProof)
+
+	body := &bytes.Buffer{}
+	w := multipart.NewWriter(body)
+	fw, _ := w.CreateFormFile("file", "proof.pdf")
+	_, _ = fw.Write([]byte("%PDF"))
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/payments/11111111-1111-1111-1111-111111111111/proof", body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+// ── ListPackages DTO mapping ──────────────────────────────────────────────────
+
+func TestListPackagesDTOMappingController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakePaymentService{
+		listPackagesOut: []model.Subscription{{
+			SubscriptionID:      "sub-1",
+			Name:                "The Scholar",
+			DurationMonths:      3,
+			NormalPriceAmount:   399000,
+			DiscountPriceAmount: 109000,
+			Benefits:            []string{"a", "b"},
+		}},
+	}
+	r := gin.New()
+	r.GET("/subscriptions/packages", controller.NewPaymentController(svc).ListPackages)
+
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions/packages", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected %d, got %d", http.StatusOK, rec.Code)
+	}
+	var out dto.ListSubscriptionPackagesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(out.Packages) != 1 {
+		t.Fatalf("expected 1 package, got %d", len(out.Packages))
+	}
+	pkg := out.Packages[0]
+	if pkg.Name != "The Scholar" {
+		t.Fatalf("expected name 'The Scholar', got %q", pkg.Name)
+	}
+	if pkg.PriceAmount != 109000 {
+		t.Fatalf("expected price_amount 109000 (discount), got %d", pkg.PriceAmount)
+	}
+	if pkg.NormalAmount != 399000 {
+		t.Fatalf("expected normal_amount 399000, got %d", pkg.NormalAmount)
+	}
+	if len(pkg.Benefits) != 2 {
+		t.Fatalf("expected 2 benefits, got %d", len(pkg.Benefits))
+	}
+}
+
+// ── CreatePayment ErrInvalidInput from service ────────────────────────────────
+
+func TestCreatePaymentInvalidInputServiceErrorController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/payments", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(&fakePaymentService{createPaymentErr: errs.ErrInvalidInput}).CreatePayment)
+
+	req := httptest.NewRequest(http.MethodPost, "/payments", bytes.NewBufferString(`{"subscription_id":"11111111-1111-1111-1111-111111111111"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+// ── GetMyPayment ErrInvalidInput from service ─────────────────────────────────
+
+func TestGetMyPaymentInvalidInputController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakePaymentService{getMyPaymentErr: errs.ErrInvalidInput}
+	r := gin.New()
+	r.GET("/payments/:id", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(svc).GetMyPayment)
+
+	req := httptest.NewRequest(http.MethodGet, "/payments/11111111-1111-1111-1111-111111111111", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
+	}
+}
+
+// ── GetMyPayment NormalPriceSnapshot non-nil -> NormalAmount in response ───────
+
+func TestGetMyPaymentNormalPriceSnapshotController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	normalAmount := int64(399000)
+	svc := &fakePaymentService{getMyPaymentOut: service.PaymentDetailOutput{
+		Payment: model.Payment{
+			PaymentID:           "pay-1",
+			TransactionID:       "tx-1",
+			Status:              model.PaymentStatusPending,
+			PriceAmountSnapshot: 109000,
+			NormalPriceSnapshot: &normalAmount,
+			QrisImageURL:        "-",
+			CreatedAt:           now,
+		},
+	}}
+	r := gin.New()
+	r.GET("/payments/:id", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(svc).GetMyPayment)
+
+	req := httptest.NewRequest(http.MethodGet, "/payments/11111111-1111-1111-1111-111111111111", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected %d, got %d", http.StatusOK, rec.Code)
+	}
+	var out dto.PaymentDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if out.NormalAmount != 399000 {
+		t.Fatalf("expected normal_amount 399000, got %d", out.NormalAmount)
+	}
+}
+
+// ── parseIntWithDefault valid integer path ────────────────────────────────────
+
+func TestListAdminPaymentsValidPageParametersController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/admin/payments", controller.NewPaymentController(&fakePaymentService{}).ListAdminPayments)
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/payments?page=2&page_size=10", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected %d, got %d", http.StatusOK, rec.Code)
+	}
+}
+
+// ── CreatePayment NormalPriceSnapshot non-nil ─────────────────────────────────
+
+func TestCreatePaymentSuccessWithNormalAmountController(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	expiredAt := now.Add(24 * time.Hour)
+	normalAmount := int64(399000)
+	svc := &fakePaymentService{createPaymentOut: service.CreatePaymentOutput{Payment: model.Payment{
+		PaymentID:           "pay-1",
+		TransactionID:       "TX-1",
+		Status:              model.PaymentStatusPending,
+		PackageNameSnapshot: "The Scholar",
+		PriceAmountSnapshot: 109000,
+		NormalPriceSnapshot: &normalAmount,
+		CreatedAt:           now,
+		ExpiredAt:           &expiredAt,
+	}}}
+
+	r := gin.New()
+	r.POST("/payments", func(c *gin.Context) {
+		c.Set(middleware.UserIDContextKey, "user-1")
+		c.Next()
+	}, controller.NewPaymentController(svc).CreatePayment)
+
+	req := httptest.NewRequest(http.MethodPost, "/payments", bytes.NewBufferString(`{"subscription_id":"11111111-1111-1111-1111-111111111111"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected %d, got %d", http.StatusCreated, rec.Code)
+	}
+	var out dto.CreatePaymentResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if out.NormalAmount != 399000 {
+		t.Fatalf("expected normal amount 399000, got %d", out.NormalAmount)
 	}
 }
