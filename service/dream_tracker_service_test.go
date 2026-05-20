@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ func TestResolveReviewDocumentURLPrefersLocalPathWhenAIServiceLocalhost(t *testi
 		PublicURL:   "https://cdn.example.com/doc.pdf",
 	}
 
-	url := resolveReviewDocumentURL(doc)
+	url := resolveReviewDocumentURL(context.Background(), doc, nil)
 	expected := filepath.Join("/tmp/boundless-storage", "user-1/PASSPORT/abc.pdf")
 	if !strings.HasSuffix(url, expected) {
 		t.Fatalf("expected local path ending with %s, got %s", expected, url)
@@ -32,7 +33,7 @@ func TestResolveReviewDocumentURLUsesPublicURLWhenAINotLocal(t *testing.T) {
 		PublicURL:   "https://cdn.example.com/doc.pdf",
 	}
 
-	url := resolveReviewDocumentURL(doc)
+	url := resolveReviewDocumentURL(context.Background(), doc, nil)
 	if url != "https://cdn.example.com/doc.pdf" {
 		t.Fatalf("expected public URL, got %s", url)
 	}
@@ -43,7 +44,7 @@ func TestResolveReviewDocumentURLFallsBackToLocalPathWhenPublicMissing(t *testin
 	t.Setenv("DOCUMENT_STORAGE_DIR", "/tmp/boundless-storage")
 
 	doc := model.Document{StoragePath: "user-1/PASSPORT/abc.pdf"}
-	url := resolveReviewDocumentURL(doc)
+	url := resolveReviewDocumentURL(context.Background(), doc, nil)
 	expected := filepath.Join("/tmp/boundless-storage", "user-1/PASSPORT/abc.pdf")
 	if !strings.HasSuffix(url, expected) {
 		t.Fatalf("expected local fallback ending with %s, got %s", expected, url)

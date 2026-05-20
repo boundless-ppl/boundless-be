@@ -493,7 +493,7 @@ func (s *DreamTrackerService) SubmitDreamRequirement(ctx context.Context, input 
 		DreamTrackerID:       requirement.DreamTrackerID,
 		ReqCatalogID:         requirement.ReqCatalogID,
 		DocumentID:           doc.DocumentID,
-		DocumentURL:          resolveReviewDocumentURL(doc),
+		DocumentURL:          resolveReviewDocumentURL(ctx, doc, s.storage),
 		MIMEType:             doc.MIMEType,
 		RequiredDocumentType: strings.TrimSpace(string(doc.DocumentType)),
 		RequirementLabel:     requirementLabel,
@@ -676,17 +676,38 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func resolveReviewDocumentURL(doc model.Document) string {
+type aiReviewURLResolver interface {
+	ResolveAIReviewURL(ctx context.Context, doc model.Document) (string, error)
+}
+
+func resolveReviewDocumentURL(ctx context.Context, doc model.Document, storage DocumentStorage) string {
 	publicURL := strings.TrimSpace(firstNonEmpty(doc.DokumenURL, doc.PublicURL))
 	localPath := resolveLocalDocumentPath(doc.StoragePath)
 
 	if useLocalDocumentPathForAI() && localPath != "" {
 		return localPath
 	}
+	if resolver, ok := storage.(aiReviewURLResolver); ok && shouldResolveSignedURL(publicURL) {
+		if resolvedURL, err := resolver.ResolveAIReviewURL(ctx, doc); err == nil && strings.TrimSpace(resolvedURL) != "" {
+			return strings.TrimSpace(resolvedURL)
+		}
+	}
 	if publicURL != "" {
 		return publicURL
 	}
 	return localPath
+}
+
+func shouldResolveSignedURL(publicURL string) bool {
+	trimmed := strings.TrimSpace(publicURL)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "storage.googleapis.com")
 }
 
 func useLocalDocumentPathForAI() bool {

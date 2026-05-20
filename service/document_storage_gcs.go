@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"boundless-be/errs"
+	"boundless-be/model"
 
 	"cloud.google.com/go/storage"
 	"github.com/google/uuid"
@@ -103,4 +107,30 @@ func (s *GCSDocumentStorage) Upload(ctx context.Context, input UploadInput) (Sto
 		SizeBytes:   size,
 		MIMEType:    contentType,
 	}, nil
+}
+
+func (s *GCSDocumentStorage) ResolveAIReviewURL(ctx context.Context, doc model.Document) (string, error) {
+	_ = ctx
+	objectName := strings.TrimSpace(doc.StoragePath)
+	if objectName == "" {
+		return "", nil
+	}
+	objectName = strings.TrimPrefix(objectName, "/")
+
+	ttl := 15 * time.Minute
+	if raw := strings.TrimSpace(os.Getenv("GCS_SIGNED_URL_TTL_SECONDS")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			ttl = time.Duration(sec) * time.Second
+		}
+	}
+
+	signedURL, err := s.client.Bucket(s.bucketName).SignedURL(objectName, &storage.SignedURLOptions{
+		Method:  "GET",
+		Expires: time.Now().Add(ttl),
+		Scheme:  storage.SigningSchemeV4,
+	})
+	if err != nil {
+		return "", fmt.Errorf("generate gcs signed url: %w", err)
+	}
+	return signedURL, nil
 }
