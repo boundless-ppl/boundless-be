@@ -278,3 +278,79 @@ func TestDeleteUniversity_ShouldFailIfNotFound(t *testing.T) {
 		t.Fatalf("expected %v, got %v", errs.ErrUniversityNotFound, err)
 	}
 }
+
+func TestUpdateUniversity_ShouldPatchAllFields(t *testing.T) {
+	repo := newTestUniversityRepo()
+	repo.data["1"] = model.University{ID: "1", Nama: "ITB", Kota: "Bandung"}
+	svc := service.NewUniversityService(repo)
+
+	ranking := 5
+	payload := dto.UpdateUniversityRequest{
+		NegaraID:  "INA",
+		Nama:      "ITB Updated",
+		Kota:      "Bandung Updated",
+		Tipe:      string(model.PRIVATE),
+		Deskripsi: "Updated description",
+		Website:   "https://itb-updated.ac.id",
+		Ranking:   &ranking,
+	}
+
+	updated, err := svc.UpdateUniversity(context.Background(), "1", payload)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+
+	if updated.NegaraID != "INA" {
+		t.Fatalf("expected NegaraID INA, got %s", updated.NegaraID)
+	}
+	if updated.Nama != "ITB Updated" {
+		t.Fatalf("expected Nama ITB Updated, got %s", updated.Nama)
+	}
+	if updated.Kota != "Bandung Updated" {
+		t.Fatalf("expected Kota Bandung Updated, got %s", updated.Kota)
+	}
+	if updated.Tipe != model.PRIVATE {
+		t.Fatalf("expected Tipe PRIVATE, got %s", updated.Tipe)
+	}
+	if updated.Deskripsi != "Updated description" {
+		t.Fatalf("expected Deskripsi updated, got %s", updated.Deskripsi)
+	}
+	if updated.Website != "https://itb-updated.ac.id" {
+		t.Fatalf("expected Website updated, got %s", updated.Website)
+	}
+	if updated.Ranking == nil || *updated.Ranking != 5 {
+		t.Fatalf("expected Ranking 5, got %v", updated.Ranking)
+	}
+}
+
+func TestCreateUniversity_ShouldFailIfTipeInvalid(t *testing.T) {
+	repo := newTestUniversityRepo()
+	svc := service.NewUniversityService(repo)
+
+	_, err := svc.CreateUniversity(context.Background(), dto.CreateUniversityRequest{
+		NegaraID:  "INA",
+		Nama:      "ITB",
+		Kota:      "Bandung",
+		Tipe:      "INVALID",
+		Deskripsi: "desc",
+		Website:   "https://itb.ac.id",
+	})
+
+	if !errors.Is(err, errs.ErrInvalidInput) {
+		t.Fatalf("expected %v, got %v", errs.ErrInvalidInput, err)
+	}
+}
+
+func TestUpdateUniversity_ShouldFailIfTipeInvalid(t *testing.T) {
+	repo := newTestUniversityRepo()
+	repo.data["1"] = model.University{ID: "1", Tipe: model.NATIONAL}
+	svc := service.NewUniversityService(repo)
+
+	_, err := svc.UpdateUniversity(context.Background(), "1", dto.UpdateUniversityRequest{
+		Tipe: "INVALID",
+	})
+
+	if !errors.Is(err, errs.ErrInvalidInput) {
+		t.Fatalf("expected %v, got %v", errs.ErrInvalidInput, err)
+	}
+}
