@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS idx_dream_tracker_dashboard_summaries_refreshed_at;
+DROP TABLE IF EXISTS dream_tracker_dashboard_summaries;
