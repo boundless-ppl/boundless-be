@@ -29,6 +29,7 @@ func NewHandler(dep Dependencies) *gin.Engine {
 	router.MaxMultipartMemory = 1 << 20
 	origins := normalizeAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))
 	router.Use(gin.Recovery())
+	router.Use(securityHeaders())
 	if dep.NewRelicApp != nil {
 		router.Use(nrgin.Middleware(dep.NewRelicApp))
 	}
@@ -77,6 +78,18 @@ func NewHandler(dep Dependencies) *gin.Engine {
 	}
 
 	return router
+}
+
+func securityHeaders() gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		ctx.Header("X-Content-Type-Options", "nosniff")
+		ctx.Header("X-Frame-Options", "DENY")
+		ctx.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		ctx.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		ctx.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		ctx.Header("X-Powered-By", "")
+		ctx.Next()
+	}
 }
 
 func normalizeAllowedOrigins(raw string) []string {

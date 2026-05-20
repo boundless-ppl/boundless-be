@@ -15,6 +15,19 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func rawUserIDToInt64(v interface{}) (int64, bool) {
+	switch value := v.(type) {
+	case float64:
+		return int64(value), true
+	case int64:
+		return value, true
+	case int:
+		return int64(value), true
+	default:
+		return 0, false
+	}
+}
+
 func resolveGoAdminAppUserID(ctx *gin.Context, appDB *sql.DB) (string, bool) {
 	cookie, err := ctx.Request.Cookie(goadminauth.DefaultCookieKey)
 	if err != nil || cookie.Value == "" {
@@ -41,15 +54,8 @@ func resolveGoAdminAppUserID(ctx *gin.Context, appDB *sql.DB) (string, bool) {
 		return "", false
 	}
 
-	var goAdminUserID int64
-	switch value := rawUserID.(type) {
-	case float64:
-		goAdminUserID = int64(value)
-	case int64:
-		goAdminUserID = value
-	case int:
-		goAdminUserID = int64(value)
-	default:
+	goAdminUserID, ok := rawUserIDToInt64(rawUserID)
+	if !ok {
 		return "", false
 	}
 

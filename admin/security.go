@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,6 +16,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
+
+// DIP: injectable reader allows tests to simulate crypto/rand failures.
+var randReader io.Reader = rand.Reader
 
 const (
 	adminCSRFCookieName = "goadmin_csrf"
@@ -38,7 +42,7 @@ func applyAdminSecurityHeaders(ctx *gin.Context) {
 
 func generateCSRFToken() (string, error) {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := io.ReadFull(randReader, b); err != nil {
 		return "", fmt.Errorf("generate csrf token: %w", err)
 	}
 

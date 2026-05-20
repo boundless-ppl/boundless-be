@@ -1139,3 +1139,80 @@ func (r *recordingNotifier) RunOnce(ctx context.Context) error {
 	}
 	return nil
 }
+
+func TestUpdatePaymentStatusSuccessWhenCoverageEndAtFails(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByID: model.Payment{
+			PaymentID:              "pay-1",
+			UserID:                 USER_SUB_ID,
+			SubscriptionID:         "sub-1",
+			DurationMonthsSnapshot: 1,
+			Status:                 model.PaymentStatusPending,
+		},
+		premiumCoverageEndErr: errs.ErrExternalService,
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", nil, nil, nil)
+	if err != errs.ErrExternalService {
+		t.Fatalf("expected %v when FindPremiumCoverageEndAt fails, got %v", errs.ErrExternalService, err)
+	}
+}
+
+func TestUpdatePaymentStatusSuccessWithRFC3339StartDate(t *testing.T) {
+	repo := &fakePaymentRepo{
+		paymentByID: model.Payment{
+			PaymentID:              "pay-1",
+			UserID:                 USER_SUB_ID,
+			SubscriptionID:         "sub-1",
+			DurationMonthsSnapshot: 1,
+			PriceAmountSnapshot:    100,
+			Status:                 model.PaymentStatusPending,
+		},
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+	start := "2026-05-01T08:00:00Z"
+
+	_, err := svc.UpdatePaymentStatus(context.Background(), "admin-1", "pay-1", "success", &start, nil, nil)
+	if err != nil {
+		t.Fatalf("expected nil error for RFC3339 start date, got %v", err)
+	}
+	if repo.markSuccessParams.StartDate.UTC().Format(time.RFC3339) != "2026-05-01T08:00:00Z" {
+		t.Fatalf("unexpected start date: %s", repo.markSuccessParams.StartDate.UTC().Format(time.RFC3339))
+	}
+}
+
+func TestGetMyPaymentSuccessNoPaidAtAndNoUserSub(t *testing.T) {
+	// When status is success but PaidAt is nil and no user subscription exists, premium dates should not be set.
+	repo := &fakePaymentRepo{
+		paymentByUser: model.Payment{
+			PaymentID: "pay-1",
+			UserID:    USER_SUB_ID,
+			Status:    model.PaymentStatusSuccess,
+			PaidAt:    nil,
+		},
+		userSubByPaymentErr: sql.ErrNoRows,
+	}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	out, err := svc.GetMyPayment(context.Background(), USER_SUB_ID, "pay-1")
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if out.PremiumActiveAt != nil {
+		t.Fatalf("expected nil PremiumActiveAt when PaidAt is nil, got %v", out.PremiumActiveAt)
+	}
+}
+
+func TestListAdminPaymentsDefaultPageSize(t *testing.T) {
+	repo := &fakePaymentRepo{}
+	svc := service.NewPaymentServiceWithDeps(repo, &fakeDocumentStorage{})
+
+	_, err := svc.ListAdminPayments(context.Background(), "", "", 1, 0)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if repo.listAdminParams.Limit != 20 {
+		t.Fatalf("expected default limit 20 for zero pageSize, got %d", repo.listAdminParams.Limit)
+	}
+}

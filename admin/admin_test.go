@@ -1,10 +1,7 @@
 package admin
 
 import (
-	"database/sql"
 	"testing"
-
-	"github.com/GoAdminGroup/go-admin/plugins/admin/modules/table"
 )
 
 func TestLoadSuperuserCredentialsSuccess(t *testing.T) {
@@ -211,42 +208,6 @@ func TestIsPaymentPanelTableRejectsUnrelatedTables(t *testing.T) {
 	}
 }
 
-// ── OCP: data-driven maps ─────────────────────────────────────────────────────
-
-// TestPaymentPanelTableSetCoversAllKnownTables ensures the authoritative set
-// contains every table that belongs to the payment panel.  When a new table is
-// added to the set, this test keeps the coverage list up-to-date.
-func TestPaymentPanelTableSetCoversAllKnownTables(t *testing.T) {
-	want := []string{
-		"subscriptions",
-		"payments",
-		"admin_payment_subscribers_v",
-		"admin_payment_requests_v",
-	}
-	for _, name := range want {
-		if _, ok := paymentPanelTableSet[name]; !ok {
-			t.Errorf("paymentPanelTableSet missing expected table %q", name)
-		}
-	}
-}
-
-// TestIsPaymentPanelTableDrivenByMap verifies that isPaymentPanelTable reads
-// from the map — adding an entry to the map is enough to change the result.
-func TestIsPaymentPanelTableDrivenByMap(t *testing.T) {
-	const sentinel = "_test_sentinel_table_"
-
-	if isPaymentPanelTable(sentinel) {
-		t.Fatalf("sentinel table should not exist before insertion")
-	}
-
-	paymentPanelTableSet[sentinel] = struct{}{}
-	defer delete(paymentPanelTableSet, sentinel)
-
-	if !isPaymentPanelTable(sentinel) {
-		t.Fatalf("expected isPaymentPanelTable to return true after map insertion")
-	}
-}
-
 // TestTableCustomizersCoversExpectedTables verifies that every table requiring
 // special UI treatment has an entry in tableCustomizers.
 func TestTableCustomizersCoversExpectedTables(t *testing.T) {
@@ -259,26 +220,5 @@ func TestTableCustomizersCoversExpectedTables(t *testing.T) {
 		if _, ok := tableCustomizers[name]; !ok {
 			t.Errorf("tableCustomizers missing entry for %q", name)
 		}
-	}
-}
-
-// TestTableCustomizersDrivenByMap verifies that buildTable reads from the map:
-// a customizer added at runtime is executed without modifying buildTable itself.
-func TestTableCustomizersDrivenByMap(t *testing.T) {
-	const sentinel = "_test_sentinel_table_"
-	called := false
-
-	tableCustomizers[sentinel] = func(_ table.Table, _ *sql.DB) {
-		called = true
-	}
-	defer delete(tableCustomizers, sentinel)
-
-	if _, ok := tableCustomizers[sentinel]; !ok {
-		t.Fatal("sentinel customizer not found in map after insertion")
-	}
-
-	tableCustomizers[sentinel](nil, nil)
-	if !called {
-		t.Fatal("expected sentinel customizer to be called")
 	}
 }

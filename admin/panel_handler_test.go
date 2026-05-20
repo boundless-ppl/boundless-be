@@ -2,11 +2,15 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"boundless-be/repository"
@@ -14,6 +18,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// failingResponseWriter is an http.ResponseWriter whose Write always errors, used to trigger template execution failures.
+type failingResponseWriter struct {
+	header http.Header
+}
+
+func (f *failingResponseWriter) Header() http.Header { return f.header }
+func (f *failingResponseWriter) Write(_ []byte) (int, error) {
+	return 0, fmt.Errorf("mock write error")
+}
+func (f *failingResponseWriter) WriteHeader(_ int) {}
 
 // ── mock service ──────────────────────────────────────────────────────────────
 
@@ -64,17 +79,6 @@ func ginTestContext(method, path, body string) (*gin.Context, *httptest.Response
 	}
 	ctx.Request = req
 	return ctx, rec
-}
-
-func validCSRFPair(t *testing.T) (token string, addCookie func(*http.Request)) {
-	t.Helper()
-	tok, err := generateCSRFToken()
-	if err != nil {
-		t.Fatalf("generateCSRFToken: %v", err)
-	}
-	return tok, func(req *http.Request) {
-		req.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
-	}
 }
 
 // ── handleStatusPanel ─────────────────────────────────────────────────────────
@@ -139,6 +143,22 @@ func TestHandleStatusPanelReturns500OnServiceError(t *testing.T) {
 	}
 }
 
+func TestHandleStatusPanelReturns500OnCSRFError(t *testing.T) {
+	svc := &mockPaymentPanelService{}
+	h := newAuthenticatedHandler(svc)
+	ctx, rec := ginTestContext("GET", "/goadmin/payment-panel/status", "")
+
+	old := randReader
+	randReader = iotest.ErrReader(errors.New("rand fail"))
+	defer func() { randReader = old }()
+
+	h.handleStatusPanel(ctx)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on CSRF generation error, got %d", rec.Code)
+	}
+}
+
 func TestHandleStatusPanelAppliesSecurityHeaders(t *testing.T) {
 	svc := &mockPaymentPanelService{listResult: service.AdminListPaymentsOutput{}}
 	h := newAuthenticatedHandler(svc)
@@ -185,7 +205,7 @@ func TestHandleStatusUpdateRejectsMissingCSRF(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsMismatchedCSRF(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, _ := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	differentTok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
@@ -200,10 +220,10 @@ func TestHandleStatusUpdateRejectsMismatchedCSRF(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsInvalidPaymentID(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=not-a-uuid&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -214,10 +234,10 @@ func TestHandleStatusUpdateRejectsInvalidPaymentID(t *testing.T) {
 
 func TestHandleStatusUpdateRejectsInvalidStatus(t *testing.T) {
 	h := newAuthenticatedHandler(&mockPaymentPanelService{})
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=approved&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -229,10 +249,10 @@ func TestHandleStatusUpdateRejectsInvalidStatus(t *testing.T) {
 func TestHandleStatusUpdateSuccessRedirects(t *testing.T) {
 	svc := &mockPaymentPanelService{}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -256,10 +276,10 @@ func TestHandleStatusUpdateSuccessRedirects(t *testing.T) {
 func TestHandleStatusUpdateSuccessWithFailedStatus(t *testing.T) {
 	svc := &mockPaymentPanelService{}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=22222222-2222-2222-2222-222222222222&status=failed&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -275,10 +295,10 @@ func TestHandleStatusUpdateSuccessWithFailedStatus(t *testing.T) {
 func TestHandleStatusUpdateReturns400OnServiceError(t *testing.T) {
 	svc := &mockPaymentPanelService{updateErr: fmt.Errorf("service unavailable")}
 	h := newAuthenticatedHandler(svc)
-	tok, addCookie := validCSRFPair(t)
+	tok, _ := generateCSRFToken()
 	body := "payment_id=11111111-1111-1111-1111-111111111111&status=success&csrf_token=" + tok
 	ctx, rec := ginTestContext("POST", "/goadmin/payment-panel/status", body)
-	addCookie(ctx.Request)
+	ctx.Request.AddCookie(&http.Cookie{Name: adminCSRFCookieName, Value: tok})
 
 	h.handleStatusUpdate(ctx)
 
@@ -439,5 +459,27 @@ func TestDeletePendingPaymentsByIDsRejectsNonUUID(t *testing.T) {
 func TestDeletePendingPaymentsByIDsRejectsPartialUUID(t *testing.T) {
 	if err := deletePendingPaymentsByIDs(nil, []string{"11111111-1111-1111-1111"}); err == nil {
 		t.Fatal("expected error for partial UUID")
+	}
+}
+
+// ── handleStatusPanel render failure ─────────────────────────────────────────
+
+func TestHandleStatusPanelLogsRenderError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &mockPaymentPanelService{listResult: service.AdminListPaymentsOutput{}}
+	h := newAuthenticatedHandler(svc)
+
+	failW := &failingResponseWriter{header: make(http.Header)}
+	ctx, _ := gin.CreateTestContext(failW)
+	ctx.Request = httptest.NewRequest("GET", "/goadmin/payment-panel/status", nil)
+
+	var logBuf strings.Builder
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	h.handleStatusPanel(ctx)
+
+	if !strings.Contains(logBuf.String(), "admin payment panel render failed") {
+		t.Fatalf("expected 'admin payment panel render failed' in log output, got: %s", logBuf.String())
 	}
 }
