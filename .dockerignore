@@ -13,3 +13,12 @@ coverage.html
 .gocache_local
 tmp
 artifacts
+.DS_Store
+node_modules
+dist
+bin
+out
+docs
+test
+debug
+*.local

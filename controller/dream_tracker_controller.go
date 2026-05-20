@@ -2,13 +2,11 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"boundless-be/dto"
-	"boundless-be/errs"
 	"boundless-be/middleware"
 	"boundless-be/model"
 	"boundless-be/presenter"
@@ -74,7 +72,7 @@ func (c *DreamTrackerController) CreateDreamTracker(ctx *gin.Context) {
 		SourceRecResultID: req.SourceRecResultID,
 	})
 	if err != nil {
-		c.writeCreateDreamTrackerError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -92,7 +90,7 @@ func (c *DreamTrackerController) ListDreamTrackers(ctx *gin.Context) {
 
 	items, err := c.dreamTrackerService.ListDreamTrackers(ctx.Request.Context(), userID)
 	if err != nil {
-		c.writeGetDreamTrackerError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -107,7 +105,7 @@ func (c *DreamTrackerController) GetDreamTrackerDashboardSummary(ctx *gin.Contex
 
 	summary, err := c.dreamTrackerService.GetDreamTrackerDashboardSummary(ctx.Request.Context(), userID)
 	if err != nil {
-		c.writeGetDreamTrackerError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -142,7 +140,7 @@ func (c *DreamTrackerController) GetGroupedDreamTrackers(ctx *gin.Context) {
 
 	grouped, err := c.dreamTrackerService.GetGroupedDreamTrackers(ctx.Request.Context(), userID, selectedID, includeDefaultDetail)
 	if err != nil {
-		c.writeGetDreamTrackerError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -163,7 +161,7 @@ func (c *DreamTrackerController) GetDreamTrackerDetail(ctx *gin.Context) {
 
 	detail, err := c.dreamTrackerService.GetDreamTrackerDetail(ctx.Request.Context(), userID, dreamTrackerID)
 	if err != nil {
-		c.writeGetDreamTrackerError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -184,7 +182,7 @@ func (c *DreamTrackerController) GetDocumentDetail(ctx *gin.Context) {
 
 	doc, err := c.dreamTrackerService.GetDocumentDetail(ctx.Request.Context(), userID, documentID)
 	if err != nil {
-		c.writeGetDocumentError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -234,7 +232,7 @@ func (c *DreamTrackerController) UploadDreamRequirementDocument(ctx *gin.Context
 		File:             file,
 	})
 	if err != nil {
-		c.writeUploadDreamRequirementDocumentError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -265,7 +263,7 @@ func (c *DreamTrackerController) SubmitDreamRequirement(ctx *gin.Context) {
 		DocumentID:       req.DocumentID,
 	})
 	if err != nil {
-		c.writeSubmitDreamRequirementError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -279,73 +277,6 @@ func (c *DreamTrackerController) requireUserID(ctx *gin.Context) (string, bool) 
 		return "", false
 	}
 	return userID.(string), true
-}
-
-func (c *DreamTrackerController) writeCreateDreamTrackerError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: dreamTrackerAuthFailedMessage})
-	case errors.Is(err, errs.ErrInvalidInput):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: dreamTrackerInvalidInputMessage})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: dreamTrackerInternalServerErrorMessage})
-	}
-}
-
-func (c *DreamTrackerController) writeGetDreamTrackerError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: dreamTrackerAuthFailedMessage})
-	case errors.Is(err, errs.ErrInvalidInput):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: dreamTrackerInvalidInputMessage})
-	case errors.Is(err, errs.ErrDreamTrackerNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "dream tracker not found"})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: dreamTrackerInternalServerErrorMessage})
-	}
-}
-
-func (c *DreamTrackerController) writeGetDocumentError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: dreamTrackerAuthFailedMessage})
-	case errors.Is(err, errs.ErrInvalidInput):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: dreamTrackerInvalidInputMessage})
-	case errors.Is(err, errs.ErrDocumentNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "document not found"})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: dreamTrackerInternalServerErrorMessage})
-	}
-}
-
-func (c *DreamTrackerController) writeSubmitDreamRequirementError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: dreamTrackerAuthFailedMessage})
-	case errors.Is(err, errs.ErrInvalidInput):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: dreamTrackerInvalidInputMessage})
-	case errors.Is(err, errs.ErrDocumentNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "document not found"})
-	case errors.Is(err, errs.ErrDreamRequirementNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "dream requirement not found"})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: dreamTrackerInternalServerErrorMessage})
-	}
-}
-
-func (c *DreamTrackerController) writeUploadDreamRequirementDocumentError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: dreamTrackerAuthFailedMessage})
-	case errors.Is(err, errs.ErrInvalidInput):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: dreamTrackerInvalidInputMessage})
-	case errors.Is(err, errs.ErrDocumentNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "document not found"})
-	case errors.Is(err, errs.ErrDreamRequirementNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "dream requirement not found"})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: dreamTrackerInternalServerErrorMessage})
-	}
 }
 
 func isValidUUID(value string) bool {

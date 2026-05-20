@@ -100,8 +100,7 @@ type RecommendationService struct {
 	catalog      recommendationCatalogUseCase
 	scholarship  recommendationScholarshipUseCase
 	resultMapper recommendationResultMapperUseCase
-	jobQueue     chan recommendationAsyncJob
-	asyncEnabled bool
+	executor     pipelineExecutor
 }
 
 type recommendationAsyncJob struct {
@@ -116,27 +115,22 @@ type recommendationAsyncJob struct {
 
 func NewRecommendationService(repo repository.RecommendationRepository) *RecommendationService {
 	storage := mustBuildDocumentStorage()
-
+	svc := &RecommendationService{repo: repo, storage: storage}
 	aiURL := strings.TrimSpace(os.Getenv("AI_SERVICE_URL"))
-	asyncEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("RECOMMENDATION_ASYNC_ENABLED")), "true")
-	service := &RecommendationService{
-		repo:         repo,
-		storage:      storage,
-		asyncEnabled: asyncEnabled,
-	}
 	if aiURL != "" {
-		service.aiClient = NewHTTPRecommendationAIClient(aiURL)
-		service.hasAIClient = true
+		svc.aiClient = NewHTTPRecommendationAIClient(aiURL)
+		svc.hasAIClient = true
 	}
-	service.documents = newRecommendationDocumentUseCase(service.repo, service.storage)
-	service.catalog = newRecommendationCatalogUseCase(service.repo)
-	service.scholarship = newRecommendationScholarshipUseCase(service.repo)
-	service.resultMapper = newRecommendationResultMapperUseCase()
-	if service.asyncEnabled {
-		log.Printf("recommendation async enabled: workers=2 queue_size=64")
-		service.startRecommendationWorkers(2)
+	svc.documents = newRecommendationDocumentUseCase(svc.repo, svc.storage)
+	svc.catalog = newRecommendationCatalogUseCase(svc.repo)
+	svc.scholarship = newRecommendationScholarshipUseCase(svc.repo)
+	svc.resultMapper = newRecommendationResultMapperUseCase()
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("RECOMMENDATION_ASYNC_ENABLED")), "true") {
+		svc.executor = newAsyncPipelineExecutor(svc.repo, svc.executeRecommendationPipeline, 2)
+	} else {
+		svc.executor = newSyncPipelineExecutor(svc.executeRecommendationPipeline)
 	}
-	return service
+	return svc
 }
 
 func NewRecommendationServiceWithDeps(
@@ -145,16 +139,16 @@ func NewRecommendationServiceWithDeps(
 	aiClient RecommendationAIClient,
 ) *RecommendationService {
 	service := &RecommendationService{
-		repo:         repo,
-		storage:      storage,
-		aiClient:     aiClient,
-		hasAIClient:  aiClient != nil,
-		asyncEnabled: false,
+		repo:        repo,
+		storage:     storage,
+		aiClient:    aiClient,
+		hasAIClient: aiClient != nil,
 	}
 	service.documents = newRecommendationDocumentUseCase(service.repo, service.storage)
 	service.catalog = newRecommendationCatalogUseCase(service.repo)
 	service.scholarship = newRecommendationScholarshipUseCase(service.repo)
 	service.resultMapper = newRecommendationResultMapperUseCase()
+	service.executor = newSyncPipelineExecutor(service.executeRecommendationPipeline)
 	return service
 }
 
@@ -354,6 +348,7 @@ type preparedRecommendationSubmission struct {
 	cvDocumentID         *string
 	transcriptUpload     *documentUploadRequest
 	cvUpload             *documentUploadRequest
+	rebuildUploads       bool // true when running from async worker — file headers must be rebuilt from stored docs
 }
 
 func (s *RecommendationService) processRecommendation(
@@ -375,18 +370,7 @@ func (s *RecommendationService) processRecommendation(
 	if err != nil {
 		return CreateRecommendationWorkflowOutput{}, err
 	}
-	if s.asyncEnabled {
-		if err := s.enqueueRecommendationJob(prepared); err != nil {
-			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-			return CreateRecommendationWorkflowOutput{}, err
-		}
-		log.Printf("recommendation job accepted: submission_id=%s mode=%s user_id=%s", prepared.submissionID, prepared.mode, prepared.userID)
-		return CreateRecommendationWorkflowOutput{
-			SubmissionID: prepared.submissionID,
-			Status:       model.RecommendationStatusProcessing,
-		}, nil
-	}
-	return s.executeRecommendationPipeline(ctx, prepared)
+	return s.executor.Execute(ctx, prepared)
 }
 
 func (s *RecommendationService) prepareRecommendationSubmission(
@@ -453,145 +437,122 @@ func (s *RecommendationService) executeRecommendationPipeline(
 	ctx context.Context,
 	prepared preparedRecommendationSubmission,
 ) (CreateRecommendationWorkflowOutput, error) {
-	log.Printf("recommendation pipeline start: submission_id=%s mode=%s user_id=%s async=%t", prepared.submissionID, prepared.mode, prepared.userID, s.asyncEnabled)
+	log.Printf("recommendation pipeline start: submission_id=%s mode=%s user_id=%s", prepared.submissionID, prepared.mode, prepared.userID)
 	startedAt := time.Now()
-	var resultCount int
-	var resultErr error
+	pipe := &recommendationPipelineCtx{
+		ctx:          ctx,
+		submissionID: prepared.submissionID,
+		userID:       prepared.userID,
+		mode:         prepared.mode,
+		repo:         s.repo,
+	}
 	defer func() {
 		monitoring.TrackRecommendationRequest(
 			string(prepared.mode),
 			prepared.submissionID,
 			"global-match-ai",
-			resultCount,
+			pipe.resultCount,
 			0,
 			startedAt,
-			resultErr,
+			pipe.err,
 		)
 	}()
 
-	stageStartedAt := time.Now()
-	allowedCandidates, err := s.catalog.BuildAllowedCandidates(ctx, prepared.preferences)
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=build_allowed_candidates duration_ms=%d allowed_candidates=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-		len(allowedCandidates),
-	)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-		resultErr = err
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	var allowedCandidates []dto.AIAllowedCandidate
+	if err := pipe.runStage("build_allowed_candidates", func() error {
+		var err error
+		allowedCandidates, err = s.catalog.BuildAllowedCandidates(ctx, prepared.preferences)
+		return err
+	}); err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
 	}
+	log.Printf("recommendation pipeline detail: submission_id=%s mode=%s stage=build_allowed_candidates allowed_candidates=%d",
+		prepared.submissionID, prepared.mode, len(allowedCandidates))
 
 	transcriptReq := prepared.transcriptUpload
 	cvReq := prepared.cvUpload
-	if s.asyncEnabled {
-		stageStartedAt = time.Now()
-		transcriptReq, cvReq, err = s.documents.BuildUploadRequestsFromStoredDocuments(ctx, prepared.submissionID, prepared.userID, prepared.transcriptDocumentID, prepared.cvDocumentID)
-		log.Printf(
-			"recommendation pipeline stage: submission_id=%s mode=%s stage=build_upload_requests duration_ms=%d",
-			prepared.submissionID,
-			prepared.mode,
-			time.Since(stageStartedAt).Milliseconds(),
-		)
-		if err != nil {
-			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-			resultErr = err
-			return CreateRecommendationWorkflowOutput{}, resultErr
+	if prepared.rebuildUploads {
+		if err := pipe.runStage("build_upload_requests", func() error {
+			var err error
+			transcriptReq, cvReq, err = s.documents.BuildUploadRequestsFromStoredDocuments(ctx, prepared.submissionID, prepared.userID, prepared.transcriptDocumentID, prepared.cvDocumentID)
+			return err
+		}); err != nil {
+			return CreateRecommendationWorkflowOutput{}, err
 		}
 	}
 
-	stageStartedAt = time.Now()
-	aiResponse, err := s.callRecommendationAI(ctx, prepared.mode, transcriptReq, cvReq, prepared.preferences, allowedCandidates)
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=call_ai duration_ms=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-	)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-		resultErr = fmt.Errorf("%w: %v", errs.ErrExternalService, err)
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	var aiResponse *dto.GlobalMatchAIRecommendationResponse
+	if err := pipe.runStage("call_ai", func() error {
+		var err error
+		aiResponse, err = s.callRecommendationAI(ctx, prepared.mode, transcriptReq, cvReq, prepared.preferences, allowedCandidates)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errs.ErrExternalService, err)
+		}
+		return nil
+	}); err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
 	}
 
-	stageStartedAt = time.Now()
-	filteredResponse, err := s.catalog.FilterRecommendationsToCatalog(ctx, aiResponse, prepared.preferences)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-		resultErr = err
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	var filteredResponse *dto.GlobalMatchAIRecommendationResponse
+	if err := pipe.runStage("filter_to_catalog", func() error {
+		var err error
+		filteredResponse, err = s.catalog.FilterRecommendationsToCatalog(ctx, aiResponse, prepared.preferences)
+		return err
+	}); err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
 	}
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=filter_to_catalog duration_ms=%d top_recommendations=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-		len(filteredResponse.TopRecommendations),
-	)
+	log.Printf("recommendation pipeline detail: submission_id=%s mode=%s stage=filter_to_catalog top_recommendations=%d",
+		prepared.submissionID, prepared.mode, len(filteredResponse.TopRecommendations))
 
-	stageStartedAt = time.Now()
-	filteredResponse, err = s.scholarship.Enrich(ctx, filteredResponse)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-		resultErr = err
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	if err := pipe.runStage("enrich_scholarship", func() error {
+		var err error
+		filteredResponse, err = s.scholarship.Enrich(ctx, filteredResponse)
+		return err
+	}); err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
 	}
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=enrich_scholarship duration_ms=%d top_recommendations=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-		len(filteredResponse.TopRecommendations),
-	)
+	log.Printf("recommendation pipeline detail: submission_id=%s mode=%s stage=enrich_scholarship top_recommendations=%d",
+		prepared.submissionID, prepared.mode, len(filteredResponse.TopRecommendations))
 
 	now := time.Now().UTC()
 	resultSetID := uuid.NewString()
-	stageStartedAt = time.Now()
-	resultRows, err := s.resultMapper.Map(resultSetID, now, filteredResponse)
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=map_results duration_ms=%d result_rows=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-		len(resultRows),
-	)
-	if err != nil {
-		_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-		resultErr = fmt.Errorf("map AI result: %w", err)
-		return CreateRecommendationWorkflowOutput{}, resultErr
+	var resultRows []model.RecommendationResult
+	if err := pipe.runStage("map_results", func() error {
+		var err error
+		resultRows, err = s.resultMapper.Map(resultSetID, now, filteredResponse)
+		if err != nil {
+			return fmt.Errorf("map AI result: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return CreateRecommendationWorkflowOutput{}, err
 	}
-	resultCount = len(resultRows)
+	log.Printf("recommendation pipeline detail: submission_id=%s mode=%s stage=map_results result_rows=%d",
+		prepared.submissionID, prepared.mode, len(resultRows))
+	pipe.resultCount = len(resultRows)
 
 	if len(resultRows) > 0 {
-		stageStartedAt = time.Now()
-		if _, err := s.repo.CreateResultSet(ctx, prepared.submissionID, now, resultRows); err != nil {
-			_ = s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
-			resultErr = err
-			return CreateRecommendationWorkflowOutput{}, resultErr
+		if err := pipe.runStage("save_result_set", func() error {
+			_, err := s.repo.CreateResultSet(ctx, prepared.submissionID, now, resultRows)
+			return err
+		}); err != nil {
+			return CreateRecommendationWorkflowOutput{}, err
 		}
-		log.Printf(
-			"recommendation pipeline stage: submission_id=%s mode=%s stage=save_result_set duration_ms=%d result_rows=%d",
-			prepared.submissionID,
-			prepared.mode,
-			time.Since(stageStartedAt).Milliseconds(),
-			len(resultRows),
-		)
+		log.Printf("recommendation pipeline detail: submission_id=%s mode=%s stage=save_result_set result_rows=%d",
+			prepared.submissionID, prepared.mode, len(resultRows))
 	}
 
-	stageStartedAt = time.Now()
+	// mark_completed does not mark the submission as failed on error — results are already saved
+	start := time.Now()
 	if err := s.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusCompleted); err != nil {
-		resultErr = err
-		return CreateRecommendationWorkflowOutput{}, resultErr
+		pipe.err = err
+		return CreateRecommendationWorkflowOutput{}, err
 	}
-	log.Printf(
-		"recommendation pipeline stage: submission_id=%s mode=%s stage=mark_completed duration_ms=%d",
-		prepared.submissionID,
-		prepared.mode,
-		time.Since(stageStartedAt).Milliseconds(),
-	)
-	log.Printf("recommendation pipeline completed: submission_id=%s mode=%s result_count=%d duration_ms=%d", prepared.submissionID, prepared.mode, resultCount, time.Since(startedAt).Milliseconds())
+	log.Printf("recommendation pipeline stage: submission_id=%s mode=%s stage=mark_completed duration_ms=%d",
+		prepared.submissionID, prepared.mode, time.Since(start).Milliseconds())
+
+	log.Printf("recommendation pipeline completed: submission_id=%s mode=%s result_count=%d duration_ms=%d",
+		prepared.submissionID, prepared.mode, pipe.resultCount, time.Since(startedAt).Milliseconds())
 
 	return CreateRecommendationWorkflowOutput{
 		SubmissionID: prepared.submissionID,
@@ -845,69 +806,6 @@ func optionalStringPtr(value string) *string {
 	return &value
 }
 
-func (s *RecommendationService) startRecommendationWorkers(workerCount int) {
-	if workerCount < 1 {
-		workerCount = 1
-	}
-	queueSize := 64
-	s.jobQueue = make(chan recommendationAsyncJob, queueSize)
-	for i := 0; i < workerCount; i++ {
-		go s.runRecommendationWorker()
-	}
-}
-
-func (s *RecommendationService) enqueueRecommendationJob(prepared preparedRecommendationSubmission) error {
-	if s.jobQueue == nil {
-		return errs.ErrExternalService
-	}
-	job := recommendationAsyncJob{
-		submissionID:       prepared.submissionID,
-		userID:             prepared.userID,
-		mode:               prepared.mode,
-		preferences:        prepared.preferences,
-		transcriptDocument: prepared.transcriptDocumentID,
-		cvDocument:         prepared.cvDocumentID,
-		attempt:            0,
-	}
-
-	select {
-	case s.jobQueue <- job:
-		log.Printf("recommendation job queued: submission_id=%s mode=%s attempt=%d", job.submissionID, job.mode, job.attempt+1)
-		return nil
-	default:
-		log.Printf("recommendation job queue full: submission_id=%s mode=%s", job.submissionID, job.mode)
-		return errs.ErrExternalService
-	}
-}
-
-func (s *RecommendationService) runRecommendationWorker() {
-	for job := range s.jobQueue {
-		log.Printf("recommendation worker picked job: submission_id=%s mode=%s attempt=%d", job.submissionID, job.mode, job.attempt+1)
-		prepared := preparedRecommendationSubmission{
-			submissionID:         job.submissionID,
-			userID:               job.userID,
-			mode:                 job.mode,
-			preferences:          job.preferences,
-			transcriptDocumentID: job.transcriptDocument,
-			cvDocumentID:         job.cvDocument,
-		}
-		if _, err := s.executeRecommendationPipeline(context.Background(), prepared); err != nil {
-			log.Printf("recommendation worker job failed: submission_id=%s mode=%s attempt=%d err=%v", job.submissionID, job.mode, job.attempt+1, err)
-			if job.attempt < 2 {
-				job.attempt++
-				time.Sleep(time.Duration(job.attempt) * time.Second)
-				select {
-				case s.jobQueue <- job:
-					log.Printf("recommendation worker requeued job: submission_id=%s mode=%s next_attempt=%d", job.submissionID, job.mode, job.attempt+1)
-				default:
-					log.Printf("recommendation worker dropped retry (queue full): submission_id=%s mode=%s", job.submissionID, job.mode)
-				}
-			}
-			continue
-		}
-		log.Printf("recommendation worker job done: submission_id=%s mode=%s", job.submissionID, job.mode)
-	}
-}
 
 func matchPreferredCountryCodes(preferredCountries []string, countryCodes []string) []string {
 	if len(preferredCountries) == 0 || len(countryCodes) == 0 {

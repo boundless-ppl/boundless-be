@@ -3,12 +3,10 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
 	"boundless-be/dto"
-	"boundless-be/errs"
 	"boundless-be/middleware"
 	"boundless-be/model"
 	"boundless-be/repository"
@@ -60,14 +58,7 @@ func (c *RecommendationController) UploadDocument(ctx *gin.Context) {
 		File:         file,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrUnauthorized):
-			ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
-		case errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -104,16 +95,7 @@ func (c *RecommendationController) CreateSubmission(ctx *gin.Context) {
 		Preferences:          req.Preferences,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrUnauthorized):
-			ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
-		case errors.Is(err, errs.ErrDocumentNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "document not found"})
-		case errors.Is(err, errs.ErrNoDocumentProvided), errors.Is(err, errs.ErrInvalidInput):
-			ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -139,7 +121,7 @@ func (c *RecommendationController) CreateProfileRecommendation(ctx *gin.Context)
 
 	output, err := c.recommendationService.CreateProfileRecommendation(ctx.Request.Context(), userID.(string), req)
 	if err != nil {
-		c.writeRecommendationWorkflowError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -161,7 +143,7 @@ func (c *RecommendationController) CreateTranscriptRecommendation(ctx *gin.Conte
 
 	output, err := c.recommendationService.CreateTranscriptRecommendation(ctx.Request.Context(), userID.(string), req)
 	if err != nil {
-		c.writeRecommendationWorkflowError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -183,7 +165,7 @@ func (c *RecommendationController) CreateCVRecommendation(ctx *gin.Context) {
 
 	output, err := c.recommendationService.CreateCVRecommendation(ctx.Request.Context(), userID.(string), req)
 	if err != nil {
-		c.writeRecommendationWorkflowError(ctx, err)
+		writeError(ctx, err)
 		return
 	}
 
@@ -222,14 +204,7 @@ func (c *RecommendationController) GetSubmissionDetail(ctx *gin.Context) {
 
 	detail, err := c.recommendationService.GetSubmissionDetail(ctx.Request.Context(), userID.(string), submissionID)
 	if err != nil {
-		switch {
-		case errors.Is(err, errs.ErrUnauthorized):
-			ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
-		case errors.Is(err, errs.ErrSubmissionNotFound):
-			ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "submission not found"})
-		default:
-			ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-		}
+		writeError(ctx, err)
 		return
 	}
 
@@ -339,17 +314,3 @@ func (c *RecommendationController) GetSubmissionDetail(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, response)
 }
 
-func (c *RecommendationController) writeRecommendationWorkflowError(ctx *gin.Context, err error) {
-	switch {
-	case errors.Is(err, errs.ErrUnauthorized):
-		ctx.JSON(http.StatusUnauthorized, dto.ErrorResponse{Error: "authentication failed"})
-	case errors.Is(err, errs.ErrInvalidInput), errors.Is(err, errs.ErrNoDocumentProvided):
-		ctx.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: "invalid input"})
-	case errors.Is(err, errs.ErrDocumentNotFound):
-		ctx.JSON(http.StatusNotFound, dto.ErrorResponse{Error: "document not found"})
-	case errors.Is(err, errs.ErrExternalService):
-		ctx.JSON(http.StatusBadGateway, dto.ErrorResponse{Error: err.Error()})
-	default:
-		ctx.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "internal server error"})
-	}
-}

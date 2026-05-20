@@ -138,8 +138,36 @@ build_and_push_image:
         fi
       fi
     - gcloud auth configure-docker "${GAR_REGION}-docker.pkg.dev" --quiet
-    - export IMAGE_URI="${GAR_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${GAR_REPOSITORY}/${CLOUD_RUN_SERVICE}:${CI_COMMIT_SHORT_SHA}"
-    - export BUILD_ID="$(gcloud builds submit --project "$GCP_PROJECT_ID" --tag "$IMAGE_URI" --async --format='value(id)' .)"
+    - export VERSION="$(ci/scripts/resolve_version.sh)"
+    - export IMAGE_REPO="${GAR_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${GAR_REPOSITORY}/${CLOUD_RUN_SERVICE}"
+    - export IMAGE_URI="${IMAGE_REPO}:${CI_COMMIT_SHORT_SHA}"
+    - export IMAGE_URI_VERSIONED="${IMAGE_REPO}:${VERSION}"
+    - export BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    - |
+      cat > cloudbuild.ci.yaml <<CFG
+      steps:
+        - name: gcr.io/cloud-builders/docker
+          args:
+            - build
+            - -f
+            - Dockerfile
+            - -t
+            - ${IMAGE_URI}
+            - -t
+            - ${IMAGE_URI_VERSIONED}
+            - --build-arg
+            - VERSION=${VERSION}
+            - --build-arg
+            - COMMIT_SHA=${CI_COMMIT_SHA}
+            - --build-arg
+            - BUILD_TIME=${BUILD_TIME}
+            - .
+      images:
+        - ${IMAGE_URI}
+        - ${IMAGE_URI_VERSIONED}
+      CFG
+      BUILD_ID="$(gcloud builds submit --project "$GCP_PROJECT_ID" --async --format='value(id)' --config cloudbuild.ci.yaml .)"
+      export BUILD_ID
     - test -n "$BUILD_ID" || (echo "Failed to get Cloud Build ID" && exit 1)
     - |
       while true; do
@@ -158,7 +186,7 @@ build_and_push_image:
         fi
         sleep 5
       done
-    - printf "IMAGE_URI=%s\n" "$IMAGE_URI" > image.env
+    - printf "IMAGE_URI=%s\nIMAGE_URI_VERSIONED=%s\nRELEASE_VERSION=%s\n" "$IMAGE_URI" "$IMAGE_URI_VERSIONED" "$VERSION" > image.env
   artifacts:
     expire_in: 1 day
     reports:

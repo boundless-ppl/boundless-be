@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -347,6 +348,126 @@ func (m *defaultRecommendationResultMapperUseCase) Map(resultSetID string, now t
 		})
 	}
 	return rows, nil
+}
+
+// pipelineExecutor is the Strategy interface for recommendation pipeline execution.
+// Swap implementations to change execution behaviour without touching processRecommendation.
+type pipelineExecutor interface {
+	Execute(ctx context.Context, prepared preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error)
+}
+
+// syncPipelineExecutor runs the pipeline in the calling goroutine.
+type syncPipelineExecutor struct {
+	run func(context.Context, preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error)
+}
+
+func newSyncPipelineExecutor(run func(context.Context, preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error)) pipelineExecutor {
+	return &syncPipelineExecutor{run: run}
+}
+
+func (e *syncPipelineExecutor) Execute(ctx context.Context, prepared preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error) {
+	return e.run(ctx, prepared)
+}
+
+// asyncPipelineExecutor enqueues jobs and returns Processing status immediately.
+// A pool of workers drains the queue and calls run with rebuildUploads=true.
+type asyncPipelineExecutor struct {
+	jobQueue chan recommendationAsyncJob
+	repo     repository.RecommendationRepository
+	run      func(context.Context, preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error)
+}
+
+func newAsyncPipelineExecutor(
+	repo repository.RecommendationRepository,
+	run func(context.Context, preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error),
+	workerCount int,
+) pipelineExecutor {
+	e := &asyncPipelineExecutor{
+		jobQueue: make(chan recommendationAsyncJob, 64),
+		repo:     repo,
+		run:      run,
+	}
+	log.Printf("recommendation async enabled: workers=%d queue_size=64", workerCount)
+	for i := 0; i < workerCount; i++ {
+		go e.runWorker()
+	}
+	return e
+}
+
+func (e *asyncPipelineExecutor) Execute(ctx context.Context, prepared preparedRecommendationSubmission) (CreateRecommendationWorkflowOutput, error) {
+	job := recommendationAsyncJob{
+		submissionID:       prepared.submissionID,
+		userID:             prepared.userID,
+		mode:               prepared.mode,
+		preferences:        prepared.preferences,
+		transcriptDocument: prepared.transcriptDocumentID,
+		cvDocument:         prepared.cvDocumentID,
+	}
+	select {
+	case e.jobQueue <- job:
+		log.Printf("recommendation job accepted: submission_id=%s mode=%s user_id=%s", job.submissionID, job.mode, job.userID)
+		return CreateRecommendationWorkflowOutput{
+			SubmissionID: prepared.submissionID,
+			Status:       model.RecommendationStatusProcessing,
+		}, nil
+	default:
+		log.Printf("recommendation job queue full: submission_id=%s mode=%s", job.submissionID, job.mode)
+		_ = e.repo.UpdateSubmissionStatus(ctx, prepared.submissionID, prepared.userID, model.RecommendationStatusFailed)
+		return CreateRecommendationWorkflowOutput{}, errs.ErrExternalService
+	}
+}
+
+func (e *asyncPipelineExecutor) runWorker() {
+	for job := range e.jobQueue {
+		log.Printf("recommendation worker picked job: submission_id=%s mode=%s attempt=%d", job.submissionID, job.mode, job.attempt+1)
+		prepared := preparedRecommendationSubmission{
+			submissionID:         job.submissionID,
+			userID:               job.userID,
+			mode:                 job.mode,
+			preferences:          job.preferences,
+			transcriptDocumentID: job.transcriptDocument,
+			cvDocumentID:         job.cvDocument,
+			rebuildUploads:       true,
+		}
+		if _, err := e.run(context.Background(), prepared); err != nil {
+			log.Printf("recommendation worker job failed: submission_id=%s mode=%s attempt=%d err=%v", job.submissionID, job.mode, job.attempt+1, err)
+			if job.attempt < 2 {
+				job.attempt++
+				time.Sleep(time.Duration(job.attempt) * time.Second)
+				select {
+				case e.jobQueue <- job:
+					log.Printf("recommendation worker requeued job: submission_id=%s mode=%s next_attempt=%d", job.submissionID, job.mode, job.attempt+1)
+				default:
+					log.Printf("recommendation worker dropped retry (queue full): submission_id=%s mode=%s", job.submissionID, job.mode)
+				}
+			}
+			continue
+		}
+		log.Printf("recommendation worker job done: submission_id=%s mode=%s", job.submissionID, job.mode)
+	}
+}
+
+type recommendationPipelineCtx struct {
+	ctx          context.Context
+	submissionID string
+	userID       string
+	mode         model.RecommendationMode
+	repo         repository.RecommendationRepository
+	err          error
+	resultCount  int
+}
+
+func (p *recommendationPipelineCtx) runStage(name string, fn func() error) error {
+	start := time.Now()
+	err := fn()
+	log.Printf("recommendation pipeline stage: submission_id=%s mode=%s stage=%s duration_ms=%d",
+		p.submissionID, p.mode, name, time.Since(start).Milliseconds())
+	if err != nil {
+		_ = p.repo.UpdateSubmissionStatus(p.ctx, p.submissionID, p.userID, model.RecommendationStatusFailed)
+		p.err = err
+		return err
+	}
+	return nil
 }
 
 func scholarshipMatchKey(programID, scholarshipName string) string {
