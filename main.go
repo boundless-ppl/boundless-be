@@ -22,6 +22,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
+var (
+	version   = "dev"
+	commit    = "unknown"
+	buildTime = "unknown"
+)
+
 func main() {
 	if err := godotenv.Load(".env"); err != nil && !os.IsNotExist(err) {
 		log.Fatalf("failed to load .env: %v", err)
@@ -34,6 +40,7 @@ func main() {
 	}
 	defer db.Close()
 
+	log.Printf("build info: version=%s commit=%s build_time=%s", version, commit, buildTime)
 	log.Println("database connected")
 	userRepo := repository.NewUserRepository(db)
 	univRepo := repository.NewUniversityRepository(db)
