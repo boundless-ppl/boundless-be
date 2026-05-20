@@ -144,7 +144,7 @@ build_and_push_image:
     - export IMAGE_URI_VERSIONED="${IMAGE_REPO}:${VERSION}"
     - export BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     - |
-      BUILD_ID="$(gcloud builds submit --project "$GCP_PROJECT_ID" --tag "$IMAGE_URI" --async --format='value(id)' --config - . <<EOF
+      cat > cloudbuild.ci.yaml <<CFG
       steps:
         - name: gcr.io/cloud-builders/docker
           args:
@@ -165,8 +165,8 @@ build_and_push_image:
       images:
         - ${IMAGE_URI}
         - ${IMAGE_URI_VERSIONED}
-EOF
-      )"
+      CFG
+      BUILD_ID="$(gcloud builds submit --project "$GCP_PROJECT_ID" --async --format='value(id)' --config cloudbuild.ci.yaml .)"
       export BUILD_ID
     - test -n "$BUILD_ID" || (echo "Failed to get Cloud Build ID" && exit 1)
     - |
