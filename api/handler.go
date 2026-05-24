@@ -21,6 +21,7 @@ type Dependencies struct {
 	PaymentRepo      repository.PaymentRepository
 	DreamTrackerRepo repository.DreamTrackerRepository
 	ScholarshipRepo  repository.ScholarshipRepository
+	ProgramRepo      repository.ProgramRepository
 	NewRelicApp      *newrelic.Application
 }
 
@@ -75,6 +76,10 @@ func NewHandler(dep Dependencies) *gin.Engine {
 
 	if dep.ScholarshipRepo != nil {
 		registerScholarshipRoutes(router, dep.ScholarshipRepo)
+	}
+
+	if dep.ProgramRepo != nil {
+		registerProgramRoutes(router, dep.ProgramRepo)
 	}
 
 	return router

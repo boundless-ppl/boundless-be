@@ -19,4 +19,5 @@ var (
 	ErrInvalidPaymentStatus        = errors.New("invalid payment status")
 	ErrPremiumSubscriptionNotFound = errors.New("premium subscription not found")
 	ErrScholarshipNotFound         = errors.New("scholarship not found")
+	ErrProgramNotFound             = errors.New("program not found")
 )
