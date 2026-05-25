@@ -109,6 +109,20 @@ func (s *GCSDocumentStorage) Upload(ctx context.Context, input UploadInput) (Sto
 	}, nil
 }
 
+func (s *GCSDocumentStorage) Open(ctx context.Context, storagePath string) (io.ReadCloser, error) {
+	objectName := strings.TrimSpace(storagePath)
+	if objectName == "" {
+		return nil, errs.ErrInvalidInput
+	}
+	objectName = strings.TrimPrefix(objectName, "/")
+
+	reader, err := s.client.Bucket(s.bucketName).Object(objectName).NewReader(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open gcs object %s: %w", objectName, err)
+	}
+	return reader, nil
+}
+
 func (s *GCSDocumentStorage) ResolveAIReviewURL(ctx context.Context, doc model.Document) (string, error) {
 	_ = ctx
 	objectName := strings.TrimSpace(doc.StoragePath)

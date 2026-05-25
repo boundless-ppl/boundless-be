@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"mime/multipart"
@@ -80,7 +81,7 @@ func (u *defaultRecommendationDocumentUseCase) BuildUploadRequestsFromStoredDocu
 		if err != nil {
 			return nil, nil, err
 		}
-		header, err := fileHeaderFromStoredDocument(doc)
+		header, err := fileHeaderFromStoredDocument(ctx, u.storage, doc)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -92,7 +93,7 @@ func (u *defaultRecommendationDocumentUseCase) BuildUploadRequestsFromStoredDocu
 		if err != nil {
 			return nil, nil, err
 		}
-		header, err := fileHeaderFromStoredDocument(doc)
+		header, err := fileHeaderFromStoredDocument(ctx, u.storage, doc)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -474,8 +475,8 @@ func scholarshipMatchKey(programID, scholarshipName string) string {
 	return strings.TrimSpace(programID) + "\x00" + normalizeRecommendationCatalogValue(scholarshipName)
 }
 
-func fileHeaderFromStoredDocument(doc model.Document) (*multipart.FileHeader, error) {
-	file, err := os.Open(doc.StoragePath)
+func fileHeaderFromStoredDocument(ctx context.Context, storage DocumentStorage, doc model.Document) (*multipart.FileHeader, error) {
+	file, err := openStoredDocumentReader(ctx, storage, doc)
 	if err != nil {
 		return nil, err
 	}
@@ -507,4 +508,15 @@ func fileHeaderFromStoredDocument(doc model.Document) (*multipart.FileHeader, er
 		return nil, errs.ErrInvalidInput
 	}
 	return files[0], nil
+}
+
+func openStoredDocumentReader(ctx context.Context, storage DocumentStorage, doc model.Document) (io.ReadCloser, error) {
+	switch s := storage.(type) {
+	case *GCSDocumentStorage:
+		return s.Open(ctx, doc.StoragePath)
+	case *LocalDocumentStorage:
+		return os.Open(doc.StoragePath)
+	default:
+		return nil, fmt.Errorf("unsupported document storage for read: %T", storage)
+	}
 }
