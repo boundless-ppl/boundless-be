@@ -20,5 +20,4 @@ bin
 out
 docs
 test
-debug
 *.local
